@@ -13,7 +13,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   use GenServer
   require Logger
 
-  alias BotArmyIntelligence.{Board, Ledger, Memory}
+  alias BotArmyIntelligence.{Board, Envelope, Ledger, Memory}
   alias BotArmyLibraryCore.NATS.Decoder
   alias BotArmyLibraryRuntime.NATS.Connection
   alias BotArmyLibraryRuntime.NATS.Reply
@@ -59,6 +59,12 @@ defmodule BotArmyIntelligence.NATS.Consumer do
       type: :request_reply,
       kind: :memory,
       description: "Rank recent ledger lessons for a query, read-only"
+    },
+    %{
+      subject: "bridge.nexus.intelligence.envelope.validate",
+      type: :request_reply,
+      kind: :envelope,
+      description: "Validate a finding or request envelope, or say what is wrong with it"
     }
   ]
 
@@ -219,6 +225,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     case Map.fetch(@subject_kinds, msg.topic) do
       {:ok, :counts} -> handle_counts(msg, state)
       {:ok, :memory} -> handle_memory(msg, state)
+      {:ok, :envelope} -> handle_envelope(msg, state)
       {:ok, :board} -> handle_board(msg, state)
       {:ok, kind} -> handle_ledger(msg, kind, state)
       :error -> Logger.debug("Unknown request/reply subject: #{msg.topic}")
@@ -293,6 +300,25 @@ defmodule BotArmyIntelligence.NATS.Consumer do
             "Collective memory could not be read: #{inspect(reason)}",
             :upstream_error
           )
+      end
+
+    answer(msg, body, state)
+  end
+
+  # The wire shape for findings and requests, validated where it is defined. The door's
+  # answer and its refusal are the bridge's word for word: a caller matching
+  # `Invalid envelope:` keeps matching it.
+  defp handle_envelope(msg, state) do
+    params = decode_params(msg.body)
+    publish_read_receipt(state, "bridge.nexus.intelligence.envelope.validate")
+
+    body =
+      case Envelope.validate(Map.get(params, "envelope")) do
+        {:ok, envelope} ->
+          Reply.ok(%{"envelope" => envelope})
+
+        {:error, reason} ->
+          Reply.error("Invalid envelope: #{inspect(reason)}", :validation_error)
       end
 
     answer(msg, body, state)
