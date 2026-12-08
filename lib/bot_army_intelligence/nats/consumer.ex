@@ -14,6 +14,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   require Logger
 
   alias BotArmyIntelligence.Ledger
+  alias BotArmyIntelligence.Memory
   alias BotArmyLibraryRuntime.NATS.Reply
 
   @reconnect_delay_ms 5000
@@ -51,10 +52,20 @@ defmodule BotArmyIntelligence.NATS.Consumer do
       type: :request_reply,
       kind: :counts,
       description: "Counts across the three ledgers"
+    },
+    %{
+      subject: "bridge.nexus.intelligence.memory.recall",
+      type: :request_reply,
+      kind: :memory,
+      description: "Rank recent ledger lessons for a query, read-only"
     }
   ]
 
   @subject_kinds Map.new(@subjects, fn %{subject: subject, kind: kind} -> {subject, kind} end)
+
+  # Fire-and-forget: the war room's read ledger is an ETS table in the bridge, so the
+  # bot tells the bridge what an operator just read instead of keeping a second store.
+  @read_receipt_subject "bridge.nexus.intelligence.operator.read"
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -180,6 +191,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   defp dispatch_request(msg, state) do
     case Map.fetch(@subject_kinds, msg.topic) do
       {:ok, :counts} -> handle_counts(msg, state)
+      {:ok, :memory} -> handle_memory(msg, state)
       {:ok, kind} -> handle_ledger(msg, kind, state)
       :error -> Logger.debug("Unknown request/reply subject: #{msg.topic}")
     end
@@ -203,11 +215,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   # One ledger, one reply envelope. The bridge relays this body verbatim, so
   # the key name and the error text are the contract callers see.
   defp handle_ledger(msg, kind, state) do
-    params =
-      case Jason.decode(msg.body) do
-        {:ok, params} when is_map(params) -> params
-        _ -> %{}
-      end
+    params = decode_params(msg.body)
 
     body =
       case Ledger.list(kind, params) do
@@ -229,4 +237,42 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   defp describe_read_failure(kind, {:read_failed, table, reason}) do
     "The #{kind} ledger could not be read from #{table}: #{inspect(reason)}"
   end
+
+  # The reply is the report the bridge used to build in-process, plus the rendered
+  # prompt lines: chat asked for those and used to render them itself, and the
+  # renderer belongs next to the report it renders (one shape, one owner).
+  defp handle_memory(msg, state) do
+    params = decode_params(msg.body)
+    publish_read_receipt(state, "bridge.nexus.intelligence.memory.recall")
+
+    body =
+      case Memory.recall(params, limit: Map.get(params, "limit")) do
+        {:ok, report} ->
+          Reply.ok(Map.put(report, "prompt_lines", Memory.prompt_lines(report)))
+
+        {:error, reason} ->
+          Reply.error(
+            "Collective memory could not be read: #{inspect(reason)}",
+            :upstream_error
+          )
+      end
+
+    if state.conn do
+      Gnat.pub(state.conn, msg.reply_to, body)
+    end
+  end
+
+  defp decode_params(body) do
+    case Jason.decode(body) do
+      {:ok, params} when is_map(params) -> params
+      _ -> %{}
+    end
+  end
+
+  defp publish_read_receipt(%{conn: conn}, subject) when not is_nil(conn) do
+    payload = Jason.encode!(%{"subject" => subject, "source" => "intelligence_bot"})
+    Gnat.pub(conn, @read_receipt_subject, payload)
+  end
+
+  defp publish_read_receipt(_state, _subject), do: :ok
 end
