@@ -63,9 +63,10 @@ defmodule BotArmyIntelligence.NATS.Consumer do
 
   @subject_kinds Map.new(@subjects, fn %{subject: subject, kind: kind} -> {subject, kind} end)
 
-  # Fire-and-forget: the war room's read ledger is an ETS table in the bridge, so the
-  # bot tells the bridge what an operator just read instead of keeping a second store.
-  @read_receipt_subject "bridge.nexus.intelligence.operator.read"
+  # Fire-and-forget: the fleet already has one read ledger (`operator.read.record`,
+  # handled by the bridge's OperatorReadResponder). A bot that owns a subject the
+  # bridge used to answer publishes the receipt rather than keeping a second store.
+  @read_receipt_subject "operator.read.record"
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
