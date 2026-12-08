@@ -338,9 +338,10 @@ defmodule BotArmyIntelligence.Envelope do
 
   defp blank(_), do: nil
 
-  defp fetch(map, key) when is_map(map) do
+  # `finding/2` and `request/2` both refuse a non-map before this is reached, so the
+  # `map` here is the whole type. A second clause returning nil for "anything else" was
+  # dead code dialyzer proved dead — the guard is the check, and it lives at the door.
+  defp fetch(map, key) do
     Map.get(map, key) || Map.get(map, Atom.to_string(key))
   end
-
-  defp fetch(_, _), do: nil
 end
