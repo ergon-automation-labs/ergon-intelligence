@@ -38,8 +38,8 @@ defmodule BotArmyIntelligence.Health do
     with {:ok, pid} <- Responder.start_link(opts()) do
       # The subjects door answers from the same list the fleet registry gets. Without this
       # it answered `{"data":[],"ok":true}` — a door that always says "nothing" is one
-      # monitors learn to ignore (measured 2026-12-08 on gtd, the bridge, synapse,
-      # dispatcher, memory and this bot).
+      # monitors learn to ignore (measured 2026-12-08: the bridge, synapse, dispatcher,
+      # llm, trading_strategy and this bot all answered `{"data":[],"ok":true}`).
       Responder.register_subjects(Consumer.subjects())
       {:ok, pid}
     end
