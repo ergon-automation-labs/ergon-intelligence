@@ -13,8 +13,9 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   use GenServer
   require Logger
 
-  alias BotArmyIntelligence.Ledger
-  alias BotArmyIntelligence.Memory
+  alias BotArmyIntelligence.{Board, Ledger, Memory}
+  alias BotArmyLibraryCore.NATS.Decoder
+  alias BotArmyLibraryRuntime.NATS.Connection
   alias BotArmyLibraryRuntime.NATS.Reply
 
   @reconnect_delay_ms 5000
@@ -61,7 +62,23 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     }
   ]
 
-  @subject_kinds Map.new(@subjects, fn %{subject: subject, kind: kind} -> {subject, kind} end)
+  # The board doors. They kept their public names — `bridge.nexus.intelligence.*` is the
+  # intelligence namespace, so the bridge was only answering them because the code lived
+  # there. Callers do not move; the answering process does.
+  @board_subjects Enum.map(Board.doors(), fn door ->
+                    %{
+                      subject: door.subject,
+                      type: :request_reply,
+                      kind: :board,
+                      description: Board.description(door.name)
+                    }
+                  end)
+
+  @all_subjects @subjects ++ @board_subjects
+
+  @subject_kinds Map.new(@all_subjects, fn %{subject: subject, kind: kind} ->
+                    {subject, kind}
+                  end)
 
   # Fire-and-forget: the fleet already has one read ledger (`operator.read.record`,
   # handled by the bridge's OperatorReadResponder). A bot that owns a subject the
@@ -87,16 +104,16 @@ defmodule BotArmyIntelligence.NATS.Consumer do
 
   @impl true
   def handle_continue(:connect, state) do
-    case GenServer.call(BotArmyLibraryRuntime.NATS.Connection, :get_connection, 5000) do
+    case GenServer.call(Connection, :get_connection, 5000) do
       {:ok, conn} ->
-        BotArmyLibraryRuntime.NATS.Connection.subscribe_to_status()
+        Connection.subscribe_to_status()
         Logger.info("Connected to NATS, subscribing to topics")
 
         subscriptions =
-          @subjects
+          @all_subjects
           |> Enum.map(& &1.subject)
           |> Enum.map(fn subject ->
-            case Gnat.sub(conn, self(), subject) do
+            case Connection.safe_sub(conn, self(), subject) do
               {:ok, sub} ->
                 Logger.info("Subscribed to #{subject}")
                 sub
@@ -109,7 +126,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
           |> Enum.filter(&(not is_nil(&1)))
 
         # Register subjects for runtime discovery
-        BotArmyLibraryRuntime.Registry.register("intelligence", @subjects, @version)
+        BotArmyLibraryRuntime.Registry.register("intelligence", @all_subjects, @version)
 
         Process.send_after(self(), :registry_heartbeat, @registry_heartbeat_ms)
 
@@ -134,7 +151,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     # simultaneously converges on NOTHING: every registry subscribes after
     # its peers' single broadcast, then the sweep wipes even local entries.
     if state.conn do
-      BotArmyLibraryRuntime.Registry.register("intelligence", @subjects, @version)
+      BotArmyLibraryRuntime.Registry.register("intelligence", @all_subjects, @version)
       Process.send_after(self(), :registry_heartbeat, @registry_heartbeat_ms)
     end
 
@@ -151,7 +168,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
         dispatch_request(msg, state)
       else
         # Handle pub/sub messages
-        case BotArmyLibraryCore.NATS.Decoder.decode(msg.body) do
+        case Decoder.decode(msg.body) do
           {:ok, decoded_message} ->
             route_message(decoded_message, msg.topic)
 
@@ -183,7 +200,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   end
 
   # Message routing
-  defp route_message(message, topic) do
+  defp route_message(_message, topic) do
     # Route decoded messages to appropriate handlers
     Logger.debug("Routing message from #{topic}")
   end
@@ -193,9 +210,23 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     case Map.fetch(@subject_kinds, msg.topic) do
       {:ok, :counts} -> handle_counts(msg, state)
       {:ok, :memory} -> handle_memory(msg, state)
+      {:ok, :board} -> handle_board(msg, state)
       {:ok, kind} -> handle_ledger(msg, kind, state)
       :error -> Logger.debug("Unknown request/reply subject: #{msg.topic}")
     end
+  end
+
+  # One door, one reply body: `Board` builds it, this function publishes it and the
+  # fire-and-forget publishes the answer implies (a read receipt, a surprise wake).
+  defp handle_board(msg, state) do
+    if Board.read?(msg.topic) do
+      publish_read_receipt(state, msg.topic)
+    end
+
+    {body, effects} = Board.answer(Board.name_for(msg.topic), decode_params(msg.body), conn: state.conn)
+
+    answer(msg, body, state)
+    Enum.each(effects, fn {:publish, subject, payload} -> publish(state, subject, payload) end)
   end
 
   defp handle_counts(msg, state) do
@@ -208,9 +239,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
           Reply.error(describe_read_failure(:counts, reason), :ledger_read_failed)
       end
 
-    if state.conn do
-      Gnat.pub(state.conn, msg.reply_to, body)
-    end
+    answer(msg, body, state)
   end
 
   # One ledger, one reply envelope. The bridge relays this body verbatim, so
@@ -227,9 +256,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
           Reply.error(describe_read_failure(kind, reason), :ledger_read_failed)
       end
 
-    if state.conn do
-      Gnat.pub(state.conn, msg.reply_to, body)
-    end
+    answer(msg, body, state)
   end
 
   # Every reader under `Ledger` fails as `{:read_failed, table, reason}` — one shape,
@@ -258,9 +285,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
           )
       end
 
-    if state.conn do
-      Gnat.pub(state.conn, msg.reply_to, body)
-    end
+    answer(msg, body, state)
   end
 
   defp decode_params(body) do
@@ -272,8 +297,49 @@ defmodule BotArmyIntelligence.NATS.Consumer do
 
   defp publish_read_receipt(%{conn: conn}, subject) when not is_nil(conn) do
     payload = Jason.encode!(%{"subject" => subject, "source" => "intelligence_bot"})
-    Gnat.pub(conn, @read_receipt_subject, payload)
+    Connection.publish(conn, @read_receipt_subject, payload)
   end
 
   defp publish_read_receipt(_state, _subject), do: :ok
+
+  defp publish(%{conn: conn}, subject, payload) when not is_nil(conn) do
+    Connection.publish(conn, subject, Jason.encode!(payload))
+  end
+
+  defp publish(_state, _subject, _payload), do: :ok
+
+  # One door for answers. `Connection.publish/4` refuses a frame over the connection's
+  # budget instead of letting `Gnat.pub` fail the socket — and a refusal has to become a
+  # reply, because a caller waiting on a reply it never gets reads as a dead subject.
+  defp answer(%{reply_to: nil}, _body, _state), do: :ok
+
+  defp answer(msg, body, state) do
+    case send_reply(state, msg.reply_to, body) do
+      :ok ->
+        :ok
+
+      {:error, {:payload_too_large, size, budget}} ->
+        send_reply(state, msg.reply_to, oversize_reply(size, budget))
+
+      {:error, reason} ->
+        Logger.warning("[NATS.Consumer] could not answer #{msg.reply_to}: #{inspect(reason)}")
+        :ok
+    end
+  end
+
+  defp send_reply(%{conn: conn}, reply_to, body) when not is_nil(conn) do
+    Connection.publish(conn, reply_to, body)
+  end
+
+  defp send_reply(_state, _reply_to, _body), do: {:error, :not_connected}
+
+  # The bridge's sentence, word for word: callers already match it, and a move must not
+  # give the same refusal a second wording. It names the knobs that shrink a board read.
+  defp oversize_reply(size, budget) do
+    Reply.error(
+      "The reply was #{size} bytes and this connection carries at most #{budget}. " <>
+        "Ask for less: evidence_limit or since on theory.get, limit on a list.",
+      :payload_too_large
+    )
+  end
 end

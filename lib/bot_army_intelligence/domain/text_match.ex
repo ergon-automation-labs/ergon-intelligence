@@ -8,7 +8,7 @@ defmodule BotArmyIntelligence.Domain.TextMatch do
   sentence finds nothing, so the ranker downstream never sees a candidate and the
   answer is "no ledger lessons matched". Matching *any* word is the generous side
   of the same question; ordering is still decided by token overlap in
-  `BotArmyIntelligence.Intelligence.CollectiveMemory`, so a loose candidate list
+  `BotArmyIntelligence.Memory`, so a loose candidate list
   costs a little work, not a wrong answer.
 
   Words shorter than #{3} characters ("ok", "!!") are not words worth matching, so
@@ -29,6 +29,29 @@ defmodule BotArmyIntelligence.Domain.TextMatch do
   end
 
   def words(_query), do: []
+
+  # The words a ranking pass counts, as opposed to the words an answer is about.
+  # Two lists on purpose: this one decides what a *match* may key on (grammar words
+  # must not, or "what did the deploy do" ranks every row that says "do"), while
+  # `@stopwords` below decides what a sentence is *about*. Dropping "the" from a
+  # match and keeping "the" out of a content word are different jobs.
+  @query_stopwords ~w(the and for with that this from what when where which while into over under your you are was were has have had not but all any can could should would about)
+
+  @doc """
+  Split `text` into the distinct ranked words: lowercased, at least `min_length`
+  characters, no query stopwords, first appearance order preserved.
+  """
+  @spec tokens(term(), non_neg_integer()) :: [String.t()]
+  def tokens(text, min_length) when is_binary(text) and is_integer(min_length) do
+    text
+    |> String.downcase()
+    |> String.replace(~r/[^a-z0-9_\-]+/, " ")
+    |> String.split()
+    |> Enum.reject(&(String.length(&1) < min_length or &1 in @query_stopwords))
+    |> Enum.uniq()
+  end
+
+  def tokens(_text, _min_length), do: []
 
   @doc """
   True when any word of the query appears in any value of the row.
