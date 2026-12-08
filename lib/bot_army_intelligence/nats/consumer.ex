@@ -13,6 +13,9 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   use GenServer
   require Logger
 
+  alias BotArmyIntelligence.Ledger
+  alias BotArmyLibraryRuntime.NATS.Reply
+
   @reconnect_delay_ms 5000
   @version Mix.Project.config()[:version]
   # Re-register every 20s: renews the Registry entry (40s stale sweep) and
@@ -21,12 +24,37 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   # after them — the simultaneous-boot race; phase-04 auditor fleet).
   @registry_heartbeat_ms 20_000
 
-  # Register subjects with their metadata for runtime discovery
+  # Register subjects with their metadata for runtime discovery. The ledger
+  # subjects are the bot's own; the bridge keeps the public
+  # bridge.{wrong_turns,right_turns,friction_points}.list names and forwards.
   @subjects [
-    # Add your subjects here:
-    # %{subject: "example.task.list", type: :request_reply, description: "List tasks"},
-    # %{subject: "example.event.>", type: :subscribe, description: "Example events"}
+    %{
+      subject: "bridge.nexus.intelligence.ledger.wrong_turns.list",
+      type: :request_reply,
+      kind: :wrong_turns,
+      description: "Recent wrong turns, newest first"
+    },
+    %{
+      subject: "bridge.nexus.intelligence.ledger.right_turns.list",
+      type: :request_reply,
+      kind: :right_turns,
+      description: "Recent right turns, newest first"
+    },
+    %{
+      subject: "bridge.nexus.intelligence.ledger.friction_points.list",
+      type: :request_reply,
+      kind: :friction_points,
+      description: "Recent friction points, newest first"
+    },
+    %{
+      subject: "bridge.nexus.intelligence.ledger.counts",
+      type: :request_reply,
+      kind: :counts,
+      description: "Counts across the three ledgers"
+    }
   ]
+
+  @subject_kinds Map.new(@subjects, fn %{subject: subject, kind: kind} -> {subject, kind} end)
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -53,9 +81,8 @@ defmodule BotArmyIntelligence.NATS.Consumer do
         Logger.info("Connected to NATS, subscribing to topics")
 
         subscriptions =
-          [
-            # Add your subjects here
-          ]
+          @subjects
+          |> Enum.map(& &1.subject)
           |> Enum.map(fn subject ->
             case Gnat.sub(conn, self(), subject) do
               {:ok, sub} ->
@@ -109,13 +136,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
 
       # Handle request/reply patterns
       if msg.reply_to do
-        case msg.topic do
-          # Add your request/reply handlers here
-          # "example.task.list" ->
-          #   handle_task_list(msg, state)
-          _ ->
-            Logger.debug("Unknown request/reply subject: #{msg.topic}")
-        end
+        dispatch_request(msg, state)
       else
         # Handle pub/sub messages
         case BotArmyLibraryCore.NATS.Decoder.decode(msg.body) do
@@ -156,18 +177,57 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   end
 
   # Request/reply handlers
-  # defp handle_task_list(msg, state) do
-  #   response =
-  #     case get_tasks() do
-  #       {:ok, tasks} ->
-  #         BotArmyLibraryRuntime.NATS.Reply.ok(%{"tasks" => tasks})
-  #
-  #       {:error, reason} ->
-  #         BotArmyLibraryRuntime.NATS.Reply.error(inspect(reason), :list_failed)
-  #     end
-  #
-  #   if state.conn do
-  #     Gnat.pub(state.conn, msg.reply_to, response)
-  #   end
-  # end
+  defp dispatch_request(msg, state) do
+    case Map.fetch(@subject_kinds, msg.topic) do
+      {:ok, :counts} -> handle_counts(msg, state)
+      {:ok, kind} -> handle_ledger(msg, kind, state)
+      :error -> Logger.debug("Unknown request/reply subject: #{msg.topic}")
+    end
+  end
+
+  defp handle_counts(msg, state) do
+    body =
+      case Ledger.counts() do
+        {:ok, counts} ->
+          Reply.ok(%{"counts" => counts})
+
+        {:error, reason} ->
+          Reply.error(describe_read_failure(:counts, reason), :ledger_read_failed)
+      end
+
+    if state.conn do
+      Gnat.pub(state.conn, msg.reply_to, body)
+    end
+  end
+
+  # One ledger, one reply envelope. The bridge relays this body verbatim, so
+  # the key name and the error text are the contract callers see.
+  defp handle_ledger(msg, kind, state) do
+    params =
+      case Jason.decode(msg.body) do
+        {:ok, params} when is_map(params) -> params
+        _ -> %{}
+      end
+
+    body =
+      case Ledger.list(kind, params) do
+        {:ok, rows} ->
+          Reply.ok(%{Ledger.key(kind) => rows})
+
+        {:error, reason} ->
+          Reply.error(describe_read_failure(kind, reason), :ledger_read_failed)
+      end
+
+    if state.conn do
+      Gnat.pub(state.conn, msg.reply_to, body)
+    end
+  end
+
+  defp describe_read_failure(kind, {:read_failed, table, reason}) do
+    "The #{kind} ledger could not be read from #{table}: #{inspect(reason)}"
+  end
+
+  defp describe_read_failure(kind, reason) do
+    "The #{kind} ledger could not be read: #{inspect(reason)}"
+  end
 end

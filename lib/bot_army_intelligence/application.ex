@@ -49,10 +49,7 @@ defmodule BotArmyIntelligence.Application do
     if @env == :test do
       children
     else
-      # Bot-specific workers and pollers go here (GenServers that do async work)
-      # Examples: Scheduler, Poller, Watcher
-      # Pattern: gated with if @env == :test to prevent long-running processes in test
-      children
+      [{BotArmyIntelligence.NATS.Consumer, []} | children]
     end
   end
 end
