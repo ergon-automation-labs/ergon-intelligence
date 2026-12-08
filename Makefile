@@ -75,6 +75,12 @@ init:
 deps:
 	$(MIX) deps.get
 
+# common.mk owns `compile`: it hash-checks first and only then calls this, so a
+# no-change push does not rebuild. Defining `compile:` here instead would
+# override the wrapper and leave `make push` with no `_compile-impl` to call.
+_compile-impl:
+	$(MIX) compile
+
 test:
 	$(MIX) test
 
