@@ -10,11 +10,13 @@ defmodule BotArmyIntelligence.Health do
 
   The responder is the runtime's: NATS, named-process liveness, the release version, and
   `database` because this bot genuinely needs Postgres for the three ledgers. The consumer
-  is watched too — a bot with no consumer is a subject nobody answers.
+  is watched too — a bot with no consumer is a subject nobody answers. The subject list is
+  the consumer's (`subjects/0`), so the door and the fleet registry cannot disagree.
   """
 
   use GenServer
 
+  alias BotArmyIntelligence.NATS.Consumer
   alias BotArmyLibraryRuntime.Health.Responder
 
   @version Mix.Project.config()[:version]
@@ -27,12 +29,21 @@ defmodule BotArmyIntelligence.Health do
     [
       bot_name: bot_name(),
       version: @version,
-      process_names: [BotArmyIntelligence.NATS.Consumer],
+      process_names: [Consumer],
       repo: BotArmyIntelligence.Repo
     ]
   end
 
-  def start_link(_opts), do: Responder.start_link(opts())
+  def start_link(_opts) do
+    with {:ok, pid} <- Responder.start_link(opts()) do
+      # The subjects door answers from the same list the fleet registry gets. Without this
+      # it answered `{"data":[],"ok":true}` — a door that always says "nothing" is one
+      # monitors learn to ignore (measured 2026-12-08 on gtd, the bridge, synapse,
+      # dispatcher, memory and this bot).
+      Responder.register_subjects(Consumer.subjects())
+      {:ok, pid}
+    end
+  end
 
   @impl true
   def init(state), do: {:ok, state}

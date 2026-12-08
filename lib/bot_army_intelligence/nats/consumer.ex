@@ -77,13 +77,22 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   @all_subjects @subjects ++ @board_subjects
 
   @subject_kinds Map.new(@all_subjects, fn %{subject: subject, kind: kind} ->
-                    {subject, kind}
-                  end)
+                   {subject, kind}
+                 end)
 
   # Fire-and-forget: the fleet already has one read ledger (`operator.read.record`,
   # handled by the bridge's OperatorReadResponder). A bot that owns a subject the
   # bridge used to answer publishes the receipt rather than keeping a second store.
   @read_receipt_subject "operator.read.record"
+
+  @doc """
+  Every subject this bot answers, with its metadata.
+
+  Public because `bot.intelligence.subjects` is answered from this same list: the door a
+  monitor knocks on and the fleet registry must not be able to disagree about what this
+  bot serves.
+  """
+  def subjects, do: @all_subjects
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -223,7 +232,8 @@ defmodule BotArmyIntelligence.NATS.Consumer do
       publish_read_receipt(state, msg.topic)
     end
 
-    {body, effects} = Board.answer(Board.name_for(msg.topic), decode_params(msg.body), conn: state.conn)
+    {body, effects} =
+      Board.answer(Board.name_for(msg.topic), decode_params(msg.body), conn: state.conn)
 
     answer(msg, body, state)
     Enum.each(effects, fn {:publish, subject, payload} -> publish(state, subject, payload) end)
