@@ -26,6 +26,7 @@ defmodule BotArmyIntelligence.Application do
       |> maybe_add_repo()
       |> maybe_add_pulse_publisher()
       |> maybe_add_workers()
+      |> maybe_add_health()
 
     opts = [strategy: :one_for_one, name: BotArmyIntelligence.Supervisor]
     Supervisor.start_link(children, opts)
@@ -50,6 +51,16 @@ defmodule BotArmyIntelligence.Application do
   defp maybe_add_workers(children) do
     if start_children?() do
       [{BotArmyIntelligence.NATS.Consumer, []} | children]
+    else
+      children
+    end
+  end
+
+  # The deploy gate asks `bot.intelligence.health`; without this door a clean deploy is
+  # reported as a failure to run.
+  defp maybe_add_health(children) do
+    if start_children?() do
+      [{BotArmyIntelligence.Health, []} | children]
     else
       children
     end

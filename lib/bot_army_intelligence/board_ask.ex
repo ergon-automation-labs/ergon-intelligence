@@ -21,8 +21,8 @@ defmodule BotArmyIntelligence.BoardAsk do
   and the answer says so when nothing matched, instead of saying the board is empty.
   """
 
-  alias BotArmyIntelligence.Domain.TextMatch
   alias BotArmyIntelligence.Blackboard
+  alias BotArmyIntelligence.Domain.TextMatch
 
   @default_limit 10
   @max_limit 25

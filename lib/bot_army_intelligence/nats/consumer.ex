@@ -327,8 +327,12 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     end
   end
 
+  # The reply carries the trace context of the request, as the bridge's replies do: a
+  # caller's trace must not end at the responder.
   defp send_reply(%{conn: conn}, reply_to, body) when not is_nil(conn) do
-    Connection.publish(conn, reply_to, body)
+    Connection.publish(conn, reply_to, body,
+      headers: BotArmyLibraryRuntime.Tracing.inject_trace_context([])
+    )
   end
 
   defp send_reply(_state, _reply_to, _body), do: {:error, :not_connected}
