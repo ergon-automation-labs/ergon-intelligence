@@ -3,16 +3,18 @@ defmodule BotArmyIntelligence.Application do
   Intelligence Bot application supervisor.
 
   Follows bot army pattern with environment-aware startup:
-  - Repo not started in :test (tests inject mocks)
+  - Repo, PulsePublisher and the NATS consumer are skipped when `start_children` is false
+    (`config/test.exs` sets it; tests inject fakes and need no broker)
   - PulsePublisher sends `system.health` liveness every 30s and rich `bot.<service>.pulse` every 30 minutes
-  - Workers not started in :test (gated by @env)
+
+  The gate is read at runtime rather than compiled in (`@env Mix.env()`), because a
+  literal `@env == :test` is a constant to dialyzer: it folds the comparison and reports
+  the test branch as dead code in every build that is not the test build.
 
   Observability: see `PulsePublisher` — fleet UIs keyed on Synapse hydration should use `system.health` freshness (90s), not pulse interval alone.
   """
 
   use Application
-
-  @env Mix.env()
 
   @impl true
   def start(_type, _args) do
@@ -30,26 +32,28 @@ defmodule BotArmyIntelligence.Application do
   end
 
   defp maybe_add_repo(children) do
-    if @env == :test do
-      children
-    else
+    if start_children?() do
       [{BotArmyIntelligence.Repo, []} | children]
+    else
+      children
     end
   end
 
   defp maybe_add_pulse_publisher(children) do
-    if @env == :test do
-      children
-    else
+    if start_children?() do
       [{BotArmyIntelligence.PulsePublisher, []} | children]
+    else
+      children
     end
   end
 
   defp maybe_add_workers(children) do
-    if @env == :test do
-      children
-    else
+    if start_children?() do
       [{BotArmyIntelligence.NATS.Consumer, []} | children]
+    else
+      children
     end
   end
+
+  defp start_children?, do: Application.get_env(:bot_army_intelligence, :start_children, true)
 end

@@ -223,11 +223,10 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     end
   end
 
+  # Every reader under `Ledger` fails as `{:read_failed, table, reason}` — one shape,
+  # named once. A catch-all clause here would be dead code that dialyzer proves dead,
+  # and a second sentence a caller could never see.
   defp describe_read_failure(kind, {:read_failed, table, reason}) do
     "The #{kind} ledger could not be read from #{table}: #{inspect(reason)}"
-  end
-
-  defp describe_read_failure(kind, reason) do
-    "The #{kind} ledger could not be read: #{inspect(reason)}"
   end
 end

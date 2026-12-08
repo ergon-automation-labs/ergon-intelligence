@@ -1015,11 +1015,12 @@ defmodule BotArmyIntelligence.Blackboard do
 
   defp blank(_), do: nil
 
+  # Every caller passes a map (params decoded from JSON, or attrs from a caller); the
+  # catch-all that used to sit here was dead code dialyzer proved dead.
   defp fetch(map, key) when is_map(map) do
     Map.get(map, key) || Map.get(map, Atom.to_string(key))
   end
 
-  defp fetch(_, _), do: nil
   defp missing_stream?(%{"code" => 404}), do: true
   defp missing_stream?(%{"err_code" => 10_059}), do: true
   defp missing_stream?(_reason), do: false
