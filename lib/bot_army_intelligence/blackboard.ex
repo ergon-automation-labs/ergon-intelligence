@@ -50,7 +50,7 @@ defmodule BotArmyIntelligence.Blackboard do
   # `culture` (2026-12-06) is what people are watching, searching and arguing about: film and
   # TV news, search trends. It is not `date_night` — that stream is judged as outings, and
   # feeds filed there are run through the outing classifier.
-  @categories ~w(culinary growth gaming local vitality gifts date_night macro ai engineering fleet culture uncategorized)
+  @categories ~w(culinary growth gaming local vitality gifts date_night macro ai engineering fleet culture trading-system uncategorized)
   @default_category "uncategorized"
   @seed_source "seed_script"
 
