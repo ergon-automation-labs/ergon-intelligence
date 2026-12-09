@@ -22,6 +22,8 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     SessionSubscription
   }
 
+  alias BotArmyIntelligence.Domain.LedgerHarvest
+
   alias BotArmyIntelligence.NATS.Doors
   alias BotArmyIntelligence.RequestParams
   alias BotArmyLibraryCore.NATS.Decoder
@@ -63,6 +65,18 @@ defmodule BotArmyIntelligence.NATS.Consumer do
       type: :request_reply,
       kind: :counts,
       description: "Counts across the three ledgers"
+    },
+    %{
+      subject: "bridge.nexus.intelligence.ledger.harvest",
+      type: :request_reply,
+      kind: :harvest,
+      description: "The 30-day ledger report: counts, repeating lessons, recent evidence"
+    },
+    %{
+      subject: "bridge.nexus.intelligence.ledger.dates",
+      type: :request_reply,
+      kind: :dates,
+      description: "The dates each ledger was written on since a start date, for a weekly series"
     },
     %{
       subject: "bridge.nexus.intelligence.memory.recall",
@@ -279,6 +293,8 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   defp dispatch_request(msg, state) do
     case Map.fetch(@subject_kinds, msg.topic) do
       {:ok, :counts} -> handle_counts(msg, state)
+      {:ok, :harvest} -> handle_harvest(msg, state)
+      {:ok, :dates} -> handle_dates(msg, state)
       {:ok, :memory} -> handle_memory(msg, state)
       {:ok, :envelope} -> handle_envelope(msg, state)
       {:ok, :stream_publish} -> handle_stream_publish(msg, state)
@@ -350,6 +366,56 @@ defmodule BotArmyIntelligence.NATS.Consumer do
 
         {:error, reason} ->
           Reply.error(describe_read_failure(:counts, reason), :ledger_read_failed)
+      end
+
+    answer(msg, body, state)
+  end
+
+  # The harvest is an aggregate, not rows: it scans up to 5,000 rows per ledger and
+  # returns counts, repeating lessons and ten recent entries. That scan cannot cross
+  # a subject (a row-shaped answer is over the payload limit), so it is computed here,
+  # where the rows are, and the bridge asks for the report.
+  defp handle_harvest(msg, state) do
+    params = decode_params(msg.body)
+    publish_read_receipt(state, msg.topic)
+
+    opts = if is_nil(params["days"]), do: [], else: [days: params["days"]]
+
+    body =
+      case LedgerHarvest.payload(opts) do
+        {:ok, report} ->
+          Reply.ok(report)
+
+        {:error, reason} ->
+          Reply.error(
+            "The ledgers could not be harvested: #{inspect(reason)}",
+            :ledger_read_failed
+          )
+      end
+
+    answer(msg, body, state)
+  end
+
+  # The weekly series' raw material: which days each ledger was written on. The
+  # caller owns the week window (and the marks it draws on top), so it says where the
+  # window starts and buckets the dates itself.
+  defp handle_dates(msg, state) do
+    params = decode_params(msg.body)
+    publish_read_receipt(state, msg.topic)
+
+    body =
+      case params["start"] do
+        start when is_binary(start) ->
+          case Ledger.dates(start) do
+            {:ok, dates} ->
+              Reply.ok(%{"dates" => dates})
+
+            {:error, reason} ->
+              Reply.error(describe_read_failure(:dates, reason), :ledger_read_failed)
+          end
+
+        _ ->
+          Reply.error("start is required: the ISO date the window begins", :invalid_input)
       end
 
     answer(msg, body, state)

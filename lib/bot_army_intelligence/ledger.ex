@@ -100,6 +100,55 @@ defmodule BotArmyIntelligence.Ledger do
     error -> {:error, {:read_failed, "ledger counts", Exception.message(error)}}
   end
 
+  # The three curated tables, by the name this bot calls them. Closed list: the
+  # table name in the SQL below never comes from a request.
+  @date_tables [
+    wrong_turns: "wrong_turns_curated",
+    right_turns: "right_turns_curated",
+    friction_points: "friction_points_curated"
+  ]
+
+  @doc """
+  The `date` values per ledger at or after `start` (an ISO date), for a weekly series.
+
+  Dates, not counts: the caller owns the weeks — the bridge draws them against its
+  own `ledger_marks`, in its own database — and bucketing is the only thing left to
+  do with a date. A date string is also the one shape that does not depend on which
+  timezone wrote the row.
+
+  Any read that fails refuses the whole answer. A series drawn from a read that did
+  not answer is a *wrong* series — an empty week that had work in it — and nothing
+  about a wrong chart looks broken.
+  """
+  @spec dates(String.t(), keyword()) :: {:ok, %{String.t() => [String.t()]}} | {:error, term()}
+  def dates(start, opts \\ []) when is_binary(start) do
+    repo = Keyword.get(opts, :repo) || BotArmyIntelligence.Repo
+
+    Enum.reduce_while(@date_tables, {:ok, %{}}, fn {kind, table}, {:ok, acc} ->
+      case read_dates(repo, table, start) do
+        {:ok, dates} -> {:cont, {:ok, Map.put(acc, Atom.to_string(kind), dates)}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp read_dates(repo, table, start) do
+    sql = "SELECT date FROM #{table} WHERE date IS NOT NULL AND date >= $1"
+
+    case repo.query(sql, [start]) do
+      {:ok, %{rows: rows}} when is_list(rows) ->
+        {:ok, Enum.map(rows, fn [date | _] -> date end)}
+
+      {:ok, other} ->
+        {:error, {:read_failed, table, {:unexpected_result, other}}}
+
+      {:error, reason} ->
+        {:error, {:read_failed, table, reason}}
+    end
+  rescue
+    error -> {:error, {:read_failed, table, Exception.message(error)}}
+  end
+
   defp read_opts(params, opts) do
     [
       limit: params["limit"],

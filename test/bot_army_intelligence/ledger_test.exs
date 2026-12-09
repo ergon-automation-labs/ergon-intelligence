@@ -89,6 +89,33 @@ defmodule BotArmyIntelligence.LedgerTest do
     def query(sql, _params), do: query(sql)
   end
 
+  defmodule DatesRepo do
+    @moduledoc false
+    # Answers the weekly-series read: one column, one row per date. Records every
+    # read so a test can prove all three tables were asked, not just the first.
+
+    @dates %{
+      "wrong_turns_curated" => ["2026-12-08", "2026-11-30"],
+      "right_turns_curated" => ["2026-12-01"],
+      "friction_points_curated" => ["2026-12-08", "2026-12-07", "2026-10-01"]
+    }
+
+    def query(sql, params) do
+      table = Enum.find(Map.keys(@dates), &String.contains?(sql, &1))
+      send(self(), {:dates_read, table, params})
+      {:ok, %{rows: Enum.map(Map.fetch!(@dates, table), &[&1])}}
+    end
+  end
+
+  defmodule HalfFailingDatesRepo do
+    @moduledoc false
+    def query(sql, _params) do
+      if String.contains?(sql, "right_turns_curated"),
+        do: {:error, :econnrefused},
+        else: {:ok, %{rows: [["2026-12-08"]]}}
+    end
+  end
+
   defmodule FailingRepo do
     @moduledoc false
     def query(_sql), do: {:error, :econnrefused}
@@ -153,5 +180,35 @@ defmodule BotArmyIntelligence.LedgerTest do
   test "a read failure is named, not swallowed" do
     assert {:error, {:read_failed, "wrong_turns_curated", :econnrefused}} =
              Ledger.list(:wrong_turns, %{}, repo: FailingRepo)
+  end
+
+  describe "dates/2, the weekly series' raw material" do
+    test "every ledger is asked, with the same start" do
+      assert {:ok, dates} = Ledger.dates("2026-09-14", repo: DatesRepo)
+
+      assert dates == %{
+               "wrong_turns" => ["2026-12-08", "2026-11-30"],
+               "right_turns" => ["2026-12-01"],
+               "friction_points" => ["2026-12-08", "2026-12-07", "2026-10-01"]
+             }
+
+      reads = for _ <- 1..3, do: assert_received({:dates_read, table, params}) && {table, params}
+
+      # Vacuity guard: three tables, not the first one three times.
+      assert reads |> Enum.map(&elem(&1, 0)) |> Enum.sort() ==
+               ["friction_points_curated", "right_turns_curated", "wrong_turns_curated"]
+
+      for {_table, params} <- reads, do: assert(params == ["2026-09-14"])
+    end
+
+    test "one unreadable table refuses the series instead of drawing an empty week" do
+      assert {:error, {:read_failed, "right_turns_curated", :econnrefused}} =
+               Ledger.dates("2026-09-14", repo: HalfFailingDatesRepo)
+    end
+
+    test "the SQL never takes a table name from the caller" do
+      # The table names are a closed list in the module; the only parameter is the date.
+      assert {:ok, _} = Ledger.dates("2026-09-14", repo: DatesRepo)
+    end
   end
 end
