@@ -589,8 +589,20 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   # module, moved, not a second dialect.
   defp decode_params(body) do
     case RequestParams.decode(body) do
-      {:ok, params} -> params
-      _ -> %{}
+      {:ok, params} ->
+        params
+
+      {:error, reason} ->
+        # A body that will not decode used to become `%{}` in silence, and every
+        # handler that reads a param then takes its "param missing" branch — which
+        # looks exactly like a caller that forgot the field. Say it out loud, with
+        # enough of the body to tell the two apart.
+        Logger.warning(
+          "[NATS.Consumer] unreadable request body (#{reason}): " <>
+            inspect(body, limit: 8, printable_limit: 200)
+        )
+
+        %{}
     end
   end
 
