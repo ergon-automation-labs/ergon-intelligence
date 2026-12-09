@@ -22,13 +22,24 @@ defmodule BotArmyIntelligence.BlackboardTest.FailingKV do
   def contents(_conn, _bucket, _opts), do: {:error, :down}
 end
 
+# The measured failure: Gnat's pager matches `:ok =` on the consumer delete, so a
+# JetStream 404/timeout on cleanup raises *after* every message has been read.
+defmodule BotArmyIntelligence.BlackboardTest.RaisingKV do
+  @moduledoc false
+
+  def create_bucket(_conn, _bucket, _opts), do: {:ok, %{}}
+
+  # `MatchError.exception/1` takes no binary in OTP 27; build the struct, as Gnat does.
+  def contents(_conn, _bucket, _opts), do: raise(%MatchError{term: {:error, %{"code" => 404}}})
+end
+
 defmodule BotArmyIntelligence.BlackboardTest do
   use ExUnit.Case, async: true
 
   @moduletag :core
 
   alias BotArmyIntelligence.Blackboard
-  alias BotArmyIntelligence.BlackboardTest.{FailingKV, FakeKV}
+  alias BotArmyIntelligence.BlackboardTest.{FailingKV, FakeKV, RaisingKV}
 
   @now ~U[2026-11-17 16:00:00Z]
   @later ~U[2026-11-17 16:01:00Z]
@@ -657,6 +668,13 @@ defmodule BotArmyIntelligence.BlackboardTest do
 
     assert {:error, {:store, :down}} =
              Blackboard.list_theories(conn: self(), kv: FailingKV)
+  end
+
+  # Gnat's pager raises `MatchError` on the consumer delete *after* a complete read, so a
+  # caller's `with`/`case` never sees an error tuple. Here it sees one.
+  test "a store read that raises is an error the caller can answer, not a dead process" do
+    assert {:error, {:store, {:raised, "MatchError"}}} =
+             Blackboard.list_theories(conn: self(), kv: RaisingKV)
   end
 
   test "a theory defaults to uncategorized and an unknown category is refused" do

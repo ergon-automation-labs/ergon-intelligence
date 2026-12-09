@@ -26,6 +26,8 @@ defmodule BotArmyIntelligence.Blackboard do
   that silently changes a bucket name is a library that empties a board.
   """
 
+  require Logger
+
   alias BotArmyLibraryRuntime.{NATS.Connection, Timestamp}
   alias Gnat.Jetstream.API.KV
 
@@ -760,7 +762,7 @@ defmodule BotArmyIntelligence.Blackboard do
 
   defp read_contents(opts) do
     with {:ok, conn} <- connection(opts) do
-      case store(opts).contents(conn, bucket(opts), batch: 250) do
+      case read_all(conn, opts) do
         {:ok, contents} when is_map(contents) ->
           {:ok, contents}
 
@@ -768,6 +770,25 @@ defmodule BotArmyIntelligence.Blackboard do
           if missing_stream?(reason), do: {:ok, %{}}, else: {:error, {:store, reason}}
       end
     end
+  end
+
+  # `Gnat.Jetstream.API.KV.contents/3` is not total. Its pager deletes an ephemeral
+  # consumer with a hard `:ok =` match, so a JetStream `404` (already reaped) or a
+  # timeout *after every message has been read* raises `MatchError` and throws the
+  # whole read away — and takes the caller's process down with it (measured
+  # 2026-12-09: six `BridgeConsumer` crashes from one sovereign subject, gnat 1.13.1
+  # `pager.ex:79`). A store that raises is reported as a store error here, once,
+  # because every caller of this function is a `with` that already handles one.
+  defp read_all(conn, opts) do
+    store(opts).contents(conn, bucket(opts), batch: 250)
+  rescue
+    exception ->
+      Logger.error(
+        "[Blackboard] store read raised #{inspect(exception.__struct__)}: " <>
+          Exception.message(exception)
+      )
+
+      {:error, {:raised, inspect(exception.__struct__)}}
   end
 
   defp connection(opts) do
