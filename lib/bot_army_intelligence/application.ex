@@ -63,9 +63,10 @@ defmodule BotArmyIntelligence.Application do
     * `Governor` and `Policy` before the doors and loops that ask them.
     * `SessionSubscription` before `NATS.Consumer`, so the five neural doors never
       answer `{:unavailable, ...}` on their first request.
+    * The ledger writers last, and only when the Repo owns the ledger's database.
   """
   def children do
-    [
+    base = [
       {BotArmyIntelligence.Repo, []},
       {BotArmyIntelligence.PulsePublisher, []},
       {Task.Supervisor, name: BotArmyIntelligence.TaskSupervisor, max_children: 32},
@@ -95,6 +96,11 @@ defmodule BotArmyIntelligence.Application do
       {BotArmyIntelligence.NATS.Consumer, []},
       {BotArmyIntelligence.Health, []}
     ]
+
+    # Last, and conditional: the ledger writers start only when this bot's Repo
+    # points at the ledger's own database. See `Ledger.Writers` for why that is a
+    # runtime answer rather than a flag.
+    base ++ BotArmyIntelligence.Ledger.Writers.children()
   end
 
   @doc """

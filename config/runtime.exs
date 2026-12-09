@@ -14,11 +14,12 @@ if config_env() != :test do
   # forwards here, so existing callers see no change.
   #
   # The three curated tables still live in `ergon_claude_bridge`, because the
-  # bridge still holds the write path (the friction logger and the ledger
-  # markers). The reader moved first, deliberately: one table, one reader is
-  # the invariant worth having today, and a database rename would need a data
-  # migration plus the writers moved in the same cutover. Until then this bot
-  # reads them where they are. Move this default when the write path moves.
+  # bridge still holds the write path. This bot now carries the writers too
+  # (`Ledger.Writers`), and they start on their own the day this default becomes
+  # `ergon_intelligence` — no flag, no second release. Until then this bot reads
+  # the ledgers where they are, and the bridge writes them. Moving this default
+  # is the cutover: copy the backlog first, then flip it here and in the pillar,
+  # then delete the bridge's writers once both databases have seen a new row.
   db_config =
     BotArmyLibraryRuntime.Ecto.RuntimeDbConfig.resolve("BOT_ARMY_INTELLIGENCE",
       database: "ergon_claude_bridge",
