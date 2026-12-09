@@ -744,7 +744,7 @@ defmodule BotArmyIntelligence.BlackboardTest do
              Blackboard.categories(opts(kv))
 
     assert Enum.map(groups, & &1["category"]) ==
-             ~w(culinary growth gaming local vitality gifts date_night macro ai engineering fleet culture uncategorized)
+             ~w(culinary growth gaming local vitality gifts date_night macro ai engineering fleet culture trading-system uncategorized)
 
     gaming = Enum.find(groups, &(&1["category"] == "gaming"))
     assert gaming == %{"category" => "gaming", "theories" => 1, "evidence" => 1}
