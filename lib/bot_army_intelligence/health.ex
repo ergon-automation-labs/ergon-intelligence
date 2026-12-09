@@ -10,13 +10,15 @@ defmodule BotArmyIntelligence.Health do
 
   The responder is the runtime's: NATS, named-process liveness, the release version, and
   `database` because this bot genuinely needs Postgres for the three ledgers. The consumer
-  is watched too — a bot with no consumer is a subject nobody answers. The subject list is
+  is watched too — a bot with no consumer is a subject nobody answers — and so is the
+  stream's subscriber, which holds the window five of those doors read. The subject list is
   the consumer's (`subjects/0`), so the door and the fleet registry cannot disagree.
   """
 
   use GenServer
 
   alias BotArmyIntelligence.NATS.Consumer
+  alias BotArmyIntelligence.SessionSubscription
   alias BotArmyLibraryRuntime.Health.Responder
 
   @version Mix.Project.config()[:version]
@@ -29,7 +31,7 @@ defmodule BotArmyIntelligence.Health do
     [
       bot_name: bot_name(),
       version: @version,
-      process_names: [Consumer],
+      process_names: [Consumer, SessionSubscription],
       repo: BotArmyIntelligence.Repo
     ]
   end

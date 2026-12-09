@@ -48,9 +48,16 @@ defmodule BotArmyIntelligence.Application do
     end
   end
 
+  # The stream's subscriber comes up before the consumer that answers doors about it:
+  # `neural.stream.recent` and `neural.subscriptions` read this process's window, and a
+  # door that answers `{:unavailable, ...}` during boot is a door monitors learn to skip.
   defp maybe_add_workers(children) do
     if start_children?() do
-      [{BotArmyIntelligence.NATS.Consumer, []} | children]
+      [
+        {BotArmyIntelligence.NATS.Consumer, []},
+        {BotArmyIntelligence.SessionSubscription, []}
+        | children
+      ]
     else
       children
     end

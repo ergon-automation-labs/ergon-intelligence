@@ -13,7 +13,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   use GenServer
   require Logger
 
-  alias BotArmyIntelligence.{Board, Envelope, Ledger, Memory}
+  alias BotArmyIntelligence.{AgentStream, Board, Envelope, Ledger, Memory, SessionSubscription}
   alias BotArmyLibraryCore.NATS.Decoder
   alias BotArmyLibraryRuntime.NATS.Connection
   alias BotArmyLibraryRuntime.NATS.Reply
@@ -65,6 +65,36 @@ defmodule BotArmyIntelligence.NATS.Consumer do
       type: :request_reply,
       kind: :envelope,
       description: "Validate a finding or request envelope, or say what is wrong with it"
+    },
+    %{
+      subject: "bridge.nexus.neural.stream.publish",
+      type: :request_reply,
+      kind: :stream_publish,
+      description: "Stamp and publish one agent progress event onto its session stream"
+    },
+    %{
+      subject: "bridge.nexus.neural.stream.recent",
+      type: :request_reply,
+      kind: :stream_recent,
+      description: "Recent progress events for one session, newest first"
+    },
+    %{
+      subject: "bridge.nexus.neural.subscribe",
+      type: :request_reply,
+      kind: :subscribe,
+      description: "Relay a watched session's progress events to a subscriber"
+    },
+    %{
+      subject: "bridge.nexus.neural.unsubscribe",
+      type: :request_reply,
+      kind: :unsubscribe,
+      description: "Stop relaying one watched session to a subscriber"
+    },
+    %{
+      subject: "bridge.nexus.neural.subscriptions",
+      type: :request_reply,
+      kind: :subscriptions,
+      description: "The sessions one subscriber is watching"
     }
   ]
 
@@ -226,6 +256,11 @@ defmodule BotArmyIntelligence.NATS.Consumer do
       {:ok, :counts} -> handle_counts(msg, state)
       {:ok, :memory} -> handle_memory(msg, state)
       {:ok, :envelope} -> handle_envelope(msg, state)
+      {:ok, :stream_publish} -> handle_stream_publish(msg, state)
+      {:ok, :stream_recent} -> handle_stream_recent(msg, state)
+      {:ok, :subscribe} -> handle_subscribe(msg, state)
+      {:ok, :unsubscribe} -> handle_unsubscribe(msg, state)
+      {:ok, :subscriptions} -> handle_subscriptions(msg, state)
       {:ok, :board} -> handle_board(msg, state)
       {:ok, kind} -> handle_ledger(msg, kind, state)
       :error -> Logger.debug("Unknown request/reply subject: #{msg.topic}")
@@ -319,6 +354,103 @@ defmodule BotArmyIntelligence.NATS.Consumer do
 
         {:error, reason} ->
           Reply.error("Invalid envelope: #{inspect(reason)}", :validation_error)
+      end
+
+    answer(msg, body, state)
+  end
+
+  # The progress stream is this bot's now — the producer, the bounded window, and the
+  # relay. Every answer below is the sentence the bridge used to send, so a caller that
+  # matched `Stream event refused:` or a refusal code keeps matching it.
+  defp handle_stream_publish(msg, state) do
+    params = decode_params(msg.body)
+
+    attrs =
+      case Map.get(params, "event") do
+        value when is_map(value) -> value
+        _ -> params
+      end
+
+    body =
+      with {:ok, event} <- AgentStream.build(attrs),
+           {:ok, subject} <- AgentStream.subject(event["session_id"]),
+           :ok <- AgentStream.publish(event) do
+        Reply.ok(%{"published" => true, "subject" => subject, "event" => event})
+      else
+        {:error, reason} ->
+          Reply.error("Stream event refused: #{inspect(reason)}", :validation_error)
+      end
+
+    answer(msg, body, state)
+  end
+
+  defp handle_stream_recent(msg, state) do
+    params = decode_params(msg.body)
+    publish_read_receipt(state, "bridge.nexus.neural.stream.recent")
+
+    body =
+      case SessionSubscription.recent(
+             Map.get(params, "session_id"),
+             since: Map.get(params, "since"),
+             limit: Map.get(params, "limit")
+           ) do
+        {:ok, events} ->
+          Reply.ok(%{"events" => events, "count" => length(events)})
+
+        {:error, reason} ->
+          Reply.error("Stream read failed: #{inspect(reason)}", :upstream_error)
+      end
+
+    answer(msg, body, state)
+  end
+
+  defp handle_subscribe(msg, state) do
+    params = decode_params(msg.body)
+
+    body =
+      case SessionSubscription.subscribe(
+             Map.get(params, "subscriber"),
+             Map.get(params, "target")
+           ) do
+        {:ok, view} ->
+          Reply.ok(view)
+
+        {:error, reason} ->
+          Reply.error("Subscription refused: #{inspect(reason)}", :validation_error)
+      end
+
+    answer(msg, body, state)
+  end
+
+  defp handle_unsubscribe(msg, state) do
+    params = decode_params(msg.body)
+
+    body =
+      case SessionSubscription.unsubscribe(
+             Map.get(params, "subscriber"),
+             Map.get(params, "target")
+           ) do
+        {:ok, view} ->
+          Reply.ok(view)
+
+        {:error, reason} ->
+          Reply.error("Unsubscribe refused: #{inspect(reason)}", :validation_error)
+      end
+
+    answer(msg, body, state)
+  end
+
+  defp handle_subscriptions(msg, state) do
+    params = decode_params(msg.body)
+    publish_read_receipt(state, "bridge.nexus.neural.subscriptions")
+
+    body =
+      case SessionSubscription.subscriptions(Map.get(params, "subscriber")) do
+        {:ok, view} ->
+          Reply.ok(view)
+
+        {:error, reason} ->
+          Reply.error("Subscription read failed: #{inspect(reason)}", :upstream_error)
       end
 
     answer(msg, body, state)

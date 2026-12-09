@@ -15,7 +15,11 @@ defmodule BotArmyIntelligence.HealthTest do
 
   test "the answer reports the version this release was built from" do
     assert Health.opts()[:version] == Mix.Project.config()[:version]
-    assert Health.opts()[:process_names] == [BotArmyIntelligence.NATS.Consumer]
+
+    assert Health.opts()[:process_names] == [
+             BotArmyIntelligence.NATS.Consumer,
+             BotArmyIntelligence.SessionSubscription
+           ]
   end
 
   test "the supervisor starts the door with the other children" do
