@@ -127,6 +127,38 @@ defmodule BotArmyIntelligence.Ledger.FrictionPointWriterTest do
     assert log =~ "model"
   end
 
+  test "a reason-less payload is stored unparsed, not confirmed" do
+    # The phantom rows: 4,981 written 2026-08…12 as `status=confirmed` with a null
+    # reason, so a publisher's schema miss looked like measured friction and padded
+    # every count. The row is still kept — it is evidence — but counted apart.
+    log =
+      capture_log(fn ->
+        fields = FrictionPointWriter.build_fields(%{"model" => "unknown"})
+        assert fields[:status] == "unparsed"
+      end)
+
+    assert log =~ "status=unparsed"
+  end
+
+  test "a known dialect with no reason is unparsed too, and the warning says which" do
+    log =
+      capture_log(fn ->
+        fields = FrictionPointWriter.build_fields(%{"ts" => "2026-12-09T00:00:00Z"})
+        assert fields[:status] == "unparsed"
+        assert fields[:reason] == nil
+      end)
+
+    assert log =~ "known dialect with no reason"
+  end
+
+  test "a producer's own verdict survives a blank reason" do
+    # `not_wrong` is a decision recorded about a row, not a parse failure.
+    fields =
+      FrictionPointWriter.build_fields(%{"ts" => "2026-12-09T00:00:00Z", "status" => "not_wrong"})
+
+    assert fields[:status] == "not_wrong"
+  end
+
   test "a recognised payload does not warn" do
     log =
       capture_log(fn ->

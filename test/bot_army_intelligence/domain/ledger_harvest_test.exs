@@ -131,6 +131,34 @@ defmodule BotArmyIntelligence.Domain.LedgerHarvestTest do
     end
   end
 
+  defmodule UnparsedRepo do
+    # The shape the pre-fix plugin wrote: a ts, no reason, status="unparsed" once
+    # the 2026-12-09 tombstone ran. It must be visible and must not be friction.
+    @friction [
+      [
+        1,
+        "2026-11-16T10:00:00Z",
+        "2026-11-16",
+        nil,
+        nil,
+        "unattributed",
+        "unknown",
+        nil,
+        "unparsed",
+        nil
+      ]
+    ]
+
+    def query(sql) do
+      cond do
+        String.contains?(sql, "wrong_turns_curated") -> {:ok, %{rows: []}}
+        String.contains?(sql, "friction_points_curated") -> {:ok, %{rows: @friction}}
+        String.contains?(sql, "right_turns_curated") -> {:ok, %{rows: []}}
+        true -> {:error, :unknown_table}
+      end
+    end
+  end
+
   defmodule MonthBoundaryRepo do
     # Date structs compare by term order, not the calendar: 2026-11-02 sorts
     # before 2026-10-30. A live harvest reported that reversal.
@@ -218,10 +246,24 @@ defmodule BotArmyIntelligence.Domain.LedgerHarvestTest do
 
       assert report["signals"]["wrong_turns_without_lesson"] == 1
       assert report["signals"]["unclassified_friction"] == 1
+      assert report["signals"]["unparsed_friction"] == 0
       assert report["signals"]["undated_rows"] == 1
 
       assert Enum.any?(report["attention"], &String.contains?(&1, "no class"))
       assert Enum.any?(report["attention"], &String.contains?(&1, "no usable date"))
+    end
+
+    test "an unparsed row is scanned but never counted as friction" do
+      assert {:ok, report} = LedgerHarvest.payload(today: @today, repo: UnparsedRepo)
+
+      # It is in the table and inside the window — the harvest saw it (coverage),
+      # and did not let it move the rate.
+      assert report["coverage"]["friction"]["rows_scanned"] == 1
+      assert report["totals"]["friction"] == 0
+      assert report["signals"]["friction_per_day"] == 0.0
+      assert report["signals"]["unparsed_friction"] == 1
+
+      assert Enum.any?(report["attention"], &String.contains?(&1, "marked unparsed"))
     end
 
     test "coverage orders dates chronologically, not by struct term order" do

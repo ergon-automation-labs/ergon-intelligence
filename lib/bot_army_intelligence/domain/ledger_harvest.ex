@@ -74,6 +74,12 @@ defmodule BotArmyIntelligence.Domain.LedgerHarvest do
   def build(data, %{today: today, days: days, start: start}) do
     wrong_rows = data["wrong_turns"] |> rows_of() |> Enum.map(&put_date/1)
     friction_rows = data["friction"] |> rows_of() |> Enum.map(&put_date/1)
+    # A row the writer could not read (`status="unparsed"`, 2026-12-09) is evidence
+    # that a publisher is mis-shaped. It is still in the table and still scanned —
+    # but it is not friction, so it must not move the per-day rate or the class mix.
+    {friction_rows, unparsed_rows} =
+      Enum.split_with(friction_rows, &(text(&1, "status") != "unparsed"))
+
     right_rows = data["right_turns"] |> rows_of() |> Enum.map(&put_date/1)
     wrong = section(wrong_rows, "error_class")
     friction = section(friction_rows, "friction_class")
@@ -103,8 +109,9 @@ defmodule BotArmyIntelligence.Domain.LedgerHarvest do
       "right_turns" => right,
       "friction" => friction,
       "common_failure_modes" => failure_modes(wrong_rows, friction_rows),
-      "signals" => signals(wrong_rows, friction_rows, wrong, friction, right, days, undated),
-      "attention" => attention(wrong, wrong_rows, friction_rows, right, undated),
+      "signals" =>
+        signals(wrong_rows, friction_rows, wrong, friction, right, days, undated, unparsed_rows),
+      "attention" => attention(wrong, wrong_rows, friction_rows, right, undated, unparsed_rows),
       "headline" => headline(wrong, friction, start, today)
     }
   end
@@ -292,13 +299,14 @@ defmodule BotArmyIntelligence.Domain.LedgerHarvest do
     end
   end
 
-  defp signals(wrong_rows, friction_rows, wrong, friction, right, days, undated) do
+  defp signals(wrong_rows, friction_rows, wrong, friction, right, days, undated, unparsed_rows) do
     %{
       "wrong_turns_per_day" => per_day(wrong["count"], days),
       "friction_per_day" => per_day(friction["count"], days),
       "right_turns_per_day" => per_day(right["count"], days),
       "wrong_turns_without_lesson" => Enum.count(wrong_rows, &(text(&1, "lesson") == nil)),
       "unclassified_friction" => Enum.count(friction_rows, &(text(&1, "friction_class") == nil)),
+      "unparsed_friction" => length(unparsed_rows),
       "dominant_wrong_turn_class" => dominant_class(wrong),
       "dominant_friction_class" => dominant_class(friction),
       "undated_rows" => undated
@@ -312,10 +320,11 @@ defmodule BotArmyIntelligence.Domain.LedgerHarvest do
 
   defp dominant_class(_section), do: nil
 
-  defp attention(wrong, wrong_rows, friction_rows, right, undated) do
+  defp attention(wrong, wrong_rows, friction_rows, right, undated, unparsed_rows) do
     []
     |> append(dominant_attention(dominant_class(wrong)))
     |> append(friction_attention(Enum.count(friction_rows, &(text(&1, "friction_class") == nil))))
+    |> append(unparsed_attention(Enum.count(unparsed_rows, &(date_of(&1) != nil))))
     |> append(lesson_attention(Enum.count(wrong_rows, &(text(&1, "lesson") == nil))))
     |> append(undated_attention(undated))
     |> append(right_attention(right["count"]))
@@ -334,6 +343,13 @@ defmodule BotArmyIntelligence.Domain.LedgerHarvest do
     do: "#{count} friction rows have no class; they cannot join a failure mode until classified."
 
   defp friction_attention(_), do: nil
+
+  defp unparsed_attention(count) when count > 0,
+    do:
+      "#{count} friction rows are marked unparsed: the writer could not read the publisher's " <>
+        "shape, so they are evidence about a producer rather than about the work."
+
+  defp unparsed_attention(_), do: nil
 
   defp lesson_attention(count) when count > 0,
     do:

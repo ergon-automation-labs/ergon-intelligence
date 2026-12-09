@@ -25,6 +25,18 @@ defmodule BotArmyIntelligence.Ledger.FrictionPointWriter do
   the 2,653 unclassified friction rows came from (measured 2026-12-08).
   `build_fields/1` reads both dialects and warns when it recognises neither, so
   the next producer mismatch is loud instead of silently blank for five months.
+
+  ## A blank row is `unparsed`, never `confirmed`
+
+  Recognising a payload is not the same as reading it: a producer can name a
+  known dialect and still send no reason text. Until 2026-12-09 that row was
+  stored `status="confirmed"` with a null reason — indistinguishable from a
+  measured friction point, and 4,981 such rows (written 2026-08…12 by the
+  pre-fix plugin) padded every count taken from this table. A friction row with
+  no reason cannot be placed on either axis of the map, so it is stored
+  `status="unparsed"`: kept as evidence that a publisher is mis-shaped, and
+  counted separately rather than as friction. An explicit non-`confirmed` status
+  from the producer is left alone — `not_wrong` is a decision, not a parse miss.
   """
 
   use GenServer
@@ -33,6 +45,7 @@ defmodule BotArmyIntelligence.Ledger.FrictionPointWriter do
   alias BotArmyLibraryRuntime.NATS.Connection
 
   @table "friction_points_curated"
+  @unparsed "unparsed"
 
   # A payload is from a known dialect when it carries any of these keys. The
   # key itself is the claim; the shape of its value is the producer's business.
@@ -99,30 +112,46 @@ defmodule BotArmyIntelligence.Ledger.FrictionPointWriter do
 
   @doc false
   def build_fields(data) do
-    warn_unknown_dialect(data)
     ts = get_string(data, "ts") || get_string(data, "timestamp") || default_iso()
 
-    [
+    reason =
+      get_string(data, "reason") || get_string(data, "description") ||
+        get_string(data, "pattern")
+
+    status = get_string(data, "status") || "confirmed"
+
+    fields = [
       ts: ts,
       # LedgerSeries counts `date IS NOT NULL`, so a plugin row without a date is
       # missing from the weekly graph even when its ts is correct.
       date: get_string(data, "date") || date_part(ts),
       friction_class: get_string(data, "friction_class"),
-      reason:
-        get_string(data, "reason") || get_string(data, "description") ||
-          get_string(data, "pattern"),
+      reason: reason,
       # "healer" was a person's name standing in for "nobody said". An
       # unattributed row should say so, not credit a human who was not there.
       who: get_string(data, "who") || "unattributed",
       model: get_string(data, "model"),
       task_id: get_string(data, "task_id"),
-      status: get_string(data, "status") || "confirmed",
+      status: status_for(reason, status),
       candidate_id: get_string(data, "candidate_id"),
       trigger: get_string(data, "trigger"),
       lesson: get_string(data, "lesson"),
       inserted_at: DateTime.utc_now()
     ]
+
+    warn_if_unreadable(data, fields)
+    fields
   end
+
+  # A reason-less row is evidence that a publisher is mis-shaped, not a friction
+  # point. Keep it, mark it, count it apart. The producer's own verdict wins when
+  # it is not `confirmed` — a dismissal is not a parse failure.
+  defp status_for(reason, status) do
+    if blank?(reason) and status == "confirmed", do: @unparsed, else: status
+  end
+
+  defp blank?(nil), do: true
+  defp blank?(value) when is_binary(value), do: String.trim(value) == ""
 
   defp insert_curated(data, repo) do
     # Repo.insert_all RAISES on connection errors — an unrescued DB blip would
@@ -145,16 +174,23 @@ defmodule BotArmyIntelligence.Ledger.FrictionPointWriter do
     end
   end
 
-  defp warn_unknown_dialect(data) do
-    if known_dialect?(data) do
-      :ok
-    else
+  defp warn_if_unreadable(data, fields) do
+    if fields[:status] == @unparsed do
+      verdict =
+        if known_dialect?(data) do
+          "a known dialect with no reason/description/pattern"
+        else
+          "neither dialect — no #{Enum.join(@curated_dialect, "/")} and no " <>
+            "#{Enum.join(@plugin_dialect, "/")}"
+        end
+
       Logger.warning(
-        "[FrictionPointWriter] payload speaks neither dialect — no " <>
-          "#{Enum.join(@curated_dialect, "/")} and no #{Enum.join(@plugin_dialect, "/")}; " <>
-          "the row will be blank. keys=#{inspect(data |> Map.keys() |> Enum.sort())}"
+        "[FrictionPointWriter] payload is #{verdict}; stored status=unparsed " <>
+          "(counted apart, not as friction). keys=#{inspect(data |> Map.keys() |> Enum.sort())}"
       )
     end
+
+    :ok
   end
 
   @doc false
