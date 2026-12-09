@@ -107,11 +107,11 @@ release: check
 	@echo "==============================================="
 	@echo "Building OTP release"
 	@echo "==============================================="
-	rm -rf _build/prod/rel/intelligence_bot
+	rm -rf _build/prod/rel/bot_army_intelligence
 	MIX_ENV=prod $(MIX) release
 	@echo ""
 	@echo "✓ Release built successfully"
-	@echo "Location: _build/prod/rel/intelligence_bot/"
+	@echo "Location: _build/prod/rel/bot_army_intelligence/"
 	@echo ""
 
 publish-release: release
