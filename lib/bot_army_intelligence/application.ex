@@ -2,75 +2,117 @@ defmodule BotArmyIntelligence.Application do
   @moduledoc """
   Intelligence Bot application supervisor.
 
-  Follows bot army pattern with environment-aware startup:
-  - Repo, PulsePublisher and the NATS consumer are skipped when `start_children` is false
-    (`config/test.exs` sets it; tests inject fakes and need no broker)
-  - PulsePublisher sends `system.health` liveness every 30s and rich `bot.<service>.pulse` every 30 minutes
+  Two kinds of child live here and they are not the same thing:
+
+    * the **doors** — `NATS.Consumer` answers `bridge.nexus.intelligence.*` and
+      `bridge.nexus.neural.*`, `Health` answers the deploy gate, `SessionSubscription`
+      holds the window five neural doors read.
+    * the **loops** — `Analyst.Loop`, `Falsifier.Loop` (two lanes), `Linker.Loop`,
+      `Sovereign.Loop` and `Sovereign.Watchdog` think on a timer and call models.
+      They used to run inside the bridge, which made a model call and a task update
+      the same process's problem.
+
+  `children/0` is public and the test env starts nothing (`start_children` is false
+  in `config/test.exs`), for the same reason the bridge published its list after
+  `bridge.chat` stayed down: a test that only inspects a running tree in `:test` can
+  never notice a child that was never added.
 
   The gate is read at runtime rather than compiled in (`@env Mix.env()`), because a
-  literal `@env == :test` is a constant to dialyzer: it folds the comparison and reports
-  the test branch as dead code in every build that is not the test build.
+  literal `@env == :test` is a constant to dialyzer: it folds the comparison and
+  reports the test branch as dead code in every build that is not the test build.
 
-  Observability: see `PulsePublisher` — fleet UIs keyed on Synapse hydration should use `system.health` freshness (90s), not pulse interval alone.
+  Observability: see `PulsePublisher` — fleet UIs keyed on Synapse hydration should
+  use `system.health` freshness (90s), not pulse interval alone.
   """
 
   use Application
+
+  alias BotArmyIntelligence.{
+    Analyst,
+    Falsifier,
+    Gate,
+    Governor,
+    Linker,
+    Policy,
+    Sovereign,
+    Surprise
+  }
 
   @impl true
   def start(_type, _args) do
     # Note: BotArmyLibraryRuntime.Telemetry and BotArmyLibraryRuntime.NATS.Connection are started
     # by bot_army_runtime automatically — do not add them here.
 
-    children =
-      []
-      |> maybe_add_repo()
-      |> maybe_add_pulse_publisher()
-      |> maybe_add_workers()
-      |> maybe_add_health()
+    children = if start_children?(), do: children(), else: []
 
-    opts = [strategy: :one_for_one, name: BotArmyIntelligence.Supervisor]
-    Supervisor.start_link(children, opts)
-  end
-
-  defp maybe_add_repo(children) do
-    if start_children?() do
-      [{BotArmyIntelligence.Repo, []} | children]
-    else
-      children
+    with {:ok, sup} <- Supervisor.start_link(children, supervisor_opts()) do
+      # One cheap gate question, off the boot path: it proves the configured Clef
+      # `where` is one the llm bot holds. Advisory — a failure is logged, never fatal.
+      if start_children?(), do: Gate.verify_async()
+      {:ok, sup}
     end
   end
 
-  defp maybe_add_pulse_publisher(children) do
-    if start_children?() do
-      [{BotArmyIntelligence.PulsePublisher, []} | children]
-    else
-      children
-    end
+  @doc """
+  The supervision tree as deployed.
+
+  Order is the boot order, and three of the positions are load-bearing:
+
+    * `Task.Supervisor`s before the loops that spawn into them — a `Falsifier.Loop`
+      tick without `Falsify.Supervisor` fails at the first candidate, not at boot.
+    * `Governor` and `Policy` before the doors and loops that ask them.
+    * `SessionSubscription` before `NATS.Consumer`, so the five neural doors never
+      answer `{:unavailable, ...}` on their first request.
+  """
+  def children do
+    [
+      {BotArmyIntelligence.Repo, []},
+      {BotArmyIntelligence.PulsePublisher, []},
+      {Task.Supervisor, name: BotArmyIntelligence.TaskSupervisor, max_children: 32},
+      {Task.Supervisor, name: BotArmyIntelligence.FalsifySupervisor, max_children: 2},
+      {Governor, []},
+      {Policy, []},
+      {Analyst.Loop, []},
+      # The missing wake: evidence that surprises a theory asks the Analyst for
+      # one insight now instead of waiting six hours for the timer.
+      {Surprise, []},
+      {Falsifier.Loop, [lane: :claims]},
+      {Falsifier.Loop,
+       [
+         name: BotArmyIntelligence.Falsifier.FeedLoop,
+         lane: :feed,
+         provider: "local_ollama",
+         timeout_ms: :timer.minutes(5),
+         offset: :timer.hours(4) + :timer.minutes(30)
+       ]},
+      # The other half of the resolver: a theory with no evidence and no parent can never be
+      # selected by the Falsifier, so something has to give it a window. It writes `context` rows,
+      # which cannot move standing; `apply: false` turns it back into a planner.
+      {Linker.Loop, [apply: true, max: 3]},
+      {Sovereign.Loop, []},
+      {Sovereign.Watchdog, []},
+      {BotArmyIntelligence.SessionSubscription, []},
+      {BotArmyIntelligence.NATS.Consumer, []},
+      {BotArmyIntelligence.Health, []}
+    ]
   end
 
-  # The stream's subscriber comes up before the consumer that answers doors about it:
-  # `neural.stream.recent` and `neural.subscriptions` read this process's window, and a
-  # door that answers `{:unavailable, ...}` during boot is a door monitors learn to skip.
-  defp maybe_add_workers(children) do
-    if start_children?() do
-      [
-        {BotArmyIntelligence.NATS.Consumer, []},
-        {BotArmyIntelligence.SessionSubscription, []}
-        | children
-      ]
-    else
-      children
-    end
-  end
+  @doc """
+  The supervisor options as deployed.
 
-  # The deploy gate asks `bot.intelligence.health`; without this door a clean deploy is
-  # reported as a failure to run.
-  defp maybe_add_health(children) do
-    if start_children?() do
-      [{BotArmyIntelligence.Health, []} | children]
-    else
-      children
-    end
+  The default restart intensity (3 restarts in 5s) is the wrong shape for a tree
+  whose loops call models over the network: one provider outage that bounces four
+  loops inside the same second spends the whole budget and takes the *application*
+  down. A loop restarting is the supervisor working, not a runaway; 50 in 10s is
+  above any real burst and still catches a genuinely hot child.
+  """
+  def supervisor_opts do
+    [
+      strategy: :one_for_one,
+      name: BotArmyIntelligence.Supervisor,
+      max_restarts: 50,
+      max_seconds: 10
+    ]
   end
 
   defp start_children?, do: Application.get_env(:bot_army_intelligence, :start_children, true)

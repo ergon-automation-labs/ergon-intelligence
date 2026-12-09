@@ -23,10 +23,12 @@ defmodule BotArmyIntelligence.HealthTest do
   end
 
   test "the supervisor starts the door with the other children" do
-    source = File.read!(Path.expand("../../lib/bot_army_intelligence/application.ex", __DIR__))
+    # Asserted against the deployed list, not against the source text: a test that greps
+    # for a line passes when the line exists in a function nobody calls.
+    children = BotArmyIntelligence.Application.children()
 
-    assert source =~ "maybe_add_health(children)"
-    assert source =~ "{BotArmyIntelligence.Health, []}"
+    assert {BotArmyIntelligence.Health, []} in children
+    assert length(children) > 10
   end
 
   describe "the subjects door" do

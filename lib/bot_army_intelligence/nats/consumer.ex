@@ -13,7 +13,17 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   use GenServer
   require Logger
 
-  alias BotArmyIntelligence.{AgentStream, Board, Envelope, Ledger, Memory, SessionSubscription}
+  alias BotArmyIntelligence.{
+    AgentStream,
+    Board,
+    Envelope,
+    Ledger,
+    Memory,
+    SessionSubscription
+  }
+
+  alias BotArmyIntelligence.NATS.Doors
+  alias BotArmyIntelligence.RequestParams
   alias BotArmyLibraryCore.NATS.Decoder
   alias BotArmyLibraryRuntime.NATS.Connection
   alias BotArmyLibraryRuntime.NATS.Reply
@@ -110,7 +120,20 @@ defmodule BotArmyIntelligence.NATS.Consumer do
                     }
                   end)
 
-  @all_subjects @subjects ++ @board_subjects
+  # The intelligence doors: same public names, same replies, answered here now that the
+  # modules behind them live here. `board.falsify` answers from a Task, so it keeps its own
+  # kind — but it is in `@all_subjects` all the same, because it is a door this bot serves.
+  @intelligence_subjects Enum.map(Doors.doors(), fn door ->
+                           %{
+                             subject: door.subject,
+                             type: :request_reply,
+                             kind:
+                               if(door.name == :board_falsify, do: :falsify, else: :intelligence),
+                             description: door.description
+                           }
+                         end)
+
+  @all_subjects @subjects ++ @board_subjects ++ @intelligence_subjects
 
   @subject_kinds Map.new(@all_subjects, fn %{subject: subject, kind: kind} ->
                    {subject, kind}
@@ -208,8 +231,10 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     BotArmyLibraryRuntime.Tracing.with_consumer_span(msg.topic, Map.get(msg, :headers), fn ->
       Logger.debug("Received NATS message on subject: #{msg.topic}")
 
-      # Handle request/reply patterns
-      if msg.reply_to do
+      # Handle request/reply patterns. A known subject is dispatched even with no
+      # `reply_to`: `analyst.trigger` is a legitimate fire-and-forget, and the bridge
+      # answered it. `answer/3` no-ops when there is nowhere to reply.
+      if msg.reply_to || Map.has_key?(@subject_kinds, msg.topic) do
         dispatch_request(msg, state)
       else
         # Handle pub/sub messages
@@ -262,6 +287,8 @@ defmodule BotArmyIntelligence.NATS.Consumer do
       {:ok, :unsubscribe} -> handle_unsubscribe(msg, state)
       {:ok, :subscriptions} -> handle_subscriptions(msg, state)
       {:ok, :board} -> handle_board(msg, state)
+      {:ok, :intelligence} -> handle_intelligence(msg, state)
+      {:ok, :falsify} -> handle_falsify(msg, state)
       {:ok, kind} -> handle_ledger(msg, kind, state)
       :error -> Logger.debug("Unknown request/reply subject: #{msg.topic}")
     end
@@ -279,6 +306,40 @@ defmodule BotArmyIntelligence.NATS.Consumer do
 
     answer(msg, body, state)
     Enum.each(effects, fn {:publish, subject, payload} -> publish(state, subject, payload) end)
+  end
+
+  # The 23 synchronous intelligence doors. `Doors.answer/3` returns the body and the
+  # publishes it implies, the same shape `Board.answer/3` uses; this function is the only
+  # place that knows how to put either on the wire.
+  defp handle_intelligence(msg, state) do
+    if Doors.read?(msg.topic) do
+      publish_read_receipt(state, msg.topic)
+    end
+
+    {body, effects} =
+      Doors.answer(Doors.name_for(msg.topic), decode_params(msg.body), conn: state.conn)
+
+    answer(msg, body, state)
+    Enum.each(effects, fn {:publish, subject, payload} -> publish(state, subject, payload) end)
+  end
+
+  # The one door that runs a model. `Falsify.Supervisor` gives it two lanes: judging a
+  # theory takes tens of seconds, and the consumer must keep answering other subjects
+  # while it does. A full supervisor is a refusal, not a queue — the caller retries.
+  defp handle_falsify(msg, state) do
+    publish_read_receipt(state, msg.topic)
+    params = decode_params(msg.body)
+
+    case Task.Supervisor.start_child(BotArmyIntelligence.FalsifySupervisor, fn ->
+           answer(msg, Doors.falsify_reply(Doors.falsify(params)), state)
+         end) do
+      {:ok, _pid} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("[NATS.Consumer] blackboard.falsify rejected: #{inspect(reason)}")
+        answer(msg, Reply.error("falsifier busy, retry shortly", :unavailable), state)
+    end
   end
 
   defp handle_counts(msg, state) do
@@ -456,9 +517,13 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     answer(msg, body, state)
   end
 
+  # Decoding and envelope normalization live together: a caller that wraps params in
+  # `{"event": ..., "payload": {...}}` reaches a door with the payload at top level, which
+  # is what every door reads. The bridge does this in `RequestParams`; this is the same
+  # module, moved, not a second dialect.
   defp decode_params(body) do
-    case Jason.decode(body) do
-      {:ok, params} when is_map(params) -> params
+    case RequestParams.decode(body) do
+      {:ok, params} -> params
       _ -> %{}
     end
   end
