@@ -25,6 +25,8 @@ defmodule BotArmyIntelligence.NATS.DoorsTest do
     "policy.revoke",
     "policy.lift",
     "analyst.trigger",
+    # the other trigger: a bucket has no verb, so the reader supplies one
+    "stream.claim",
     "decision.record",
     "decision.outcome",
     "decision.get",
@@ -49,13 +51,13 @@ defmodule BotArmyIntelligence.NATS.DoorsTest do
     assert Doors.subjects() |> Enum.map(&String.replace(&1, @prefix, "")) |> Enum.sort() ==
              Enum.sort(@expected)
 
-    assert length(@expected) == 31
+    assert length(@expected) == 32
   end
 
   test "names, subjects, and descriptions are unique and complete" do
     doors = Doors.doors()
 
-    assert length(doors) == 31
+    assert length(doors) == 32
     # Vacuity guard: the three assertions below are all "for every door", and an empty
     # list would satisfy them.
     assert length(doors) > 28

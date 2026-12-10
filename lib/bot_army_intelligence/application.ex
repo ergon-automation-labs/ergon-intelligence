@@ -35,6 +35,7 @@ defmodule BotArmyIntelligence.Application do
     Linker,
     Policy,
     Sovereign,
+    StreamReader,
     Surprise
   }
 
@@ -74,6 +75,10 @@ defmodule BotArmyIntelligence.Application do
       {Governor, []},
       {Policy, []},
       {Analyst.Loop, []},
+      # A stream is a bucket, not a claim: the Analyst can only ask "does this evidence change
+      # what the theory says" of something that asserts, and no bucket does. The reader states a
+      # claim from a group of rows, so the rest of the pipeline has something to work on.
+      {StreamReader.Loop, []},
       # The missing wake: evidence that surprises a theory asks the Analyst for
       # one insight now instead of waiting six hours for the timer.
       {Surprise, []},

@@ -128,6 +128,13 @@ defmodule BotArmyIntelligence.NATS.Doors do
       read: true
     },
     %{
+      name: :stream_claim,
+      subject: @prefix <> "stream.claim",
+      description:
+        "Trigger a stream read: state one claim from a group of a stream's newest evidence",
+      read: true
+    },
+    %{
       name: :decision_record,
       subject: @prefix <> "decision.record",
       description: "Record a strategic decision and the outcome it expects",
@@ -412,6 +419,12 @@ defmodule BotArmyIntelligence.NATS.Doors do
   def answer(:analyst_trigger, _params, _opts) do
     GenServer.cast(BotArmyIntelligence.Analyst.Loop, :trigger_now)
     {Reply.ok(%{"status" => "triggered", "message" => "Analyst loop triggered."}), []}
+  end
+
+  def answer(:stream_claim, _params, _opts) do
+    GenServer.cast(BotArmyIntelligence.StreamReader.Loop, :trigger_now)
+
+    {Reply.ok(%{"status" => "triggered", "message" => "Stream read triggered."}), []}
   end
 
   def answer(:decision_record, params, _opts) do
