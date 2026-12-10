@@ -110,7 +110,11 @@ defmodule BotArmyIntelligence.BoardTest do
 
     # The digest is a read: an empty window is a complete answer carrying the thresholds
     # that would fill it, so a card can say why it is empty.
-    assert %{"data" => %{"sieve" => %{"counts" => %{"total" => 0}, "needs" => %{"medium_hits" => 3}}}} =
+    assert %{
+             "data" => %{
+               "sieve" => %{"counts" => %{"total" => 0}, "needs" => %{"medium_hits" => 3}}
+             }
+           } =
              body("sieve.digest", %{}) |> elem(0)
 
     assert %{"data" => %{"models" => %{"models" => []}}} =

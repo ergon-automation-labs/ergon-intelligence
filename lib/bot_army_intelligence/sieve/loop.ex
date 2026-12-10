@@ -8,6 +8,11 @@ defmodule BotArmyIntelligence.Sieve.Loop do
   scan), so the cadence is set by how stale a digest may be, not by cost: ten minutes
   means a claim that crosses three corroborations appears in the digest of the same hour.
 
+  The pass writes promotions; `Interrupt` pages the high ones. They are separate steps on
+  purpose: the gate must keep classifying even when the channel that reaches a human is
+  down, and a page that could not be sent is retried by the next tick rather than
+  blocking the promotion that earned it.
+
   A raise is logged and the loop stays up. A gate that dies on one unreadable theory is a
   gate that stops classifying the others, which is a quieter version of the silence it
   exists to prevent.
@@ -17,6 +22,7 @@ defmodule BotArmyIntelligence.Sieve.Loop do
   require Logger
 
   alias BotArmyIntelligence.Sieve
+  alias BotArmyIntelligence.Sieve.Interrupt
 
   @default_interval :timer.minutes(10)
 
@@ -36,15 +42,16 @@ defmodule BotArmyIntelligence.Sieve.Loop do
     interval = Keyword.get(opts, :interval, @default_interval)
     offset = Keyword.get(opts, :offset, @default_offset)
     pass = Keyword.get(opts, :pass, &Sieve.pass/0)
+    interrupt = Keyword.get(opts, :interrupt, &Interrupt.sweep/0)
 
     schedule(offset)
-    {:ok, %{interval: interval, pass: pass}}
+    {:ok, %{interval: interval, pass: pass, interrupt: interrupt}}
   end
 
   @impl true
   def handle_info(:pass, state) do
     Logger.info("[SieveLoop] Periodic pass: classifying the board...")
-    run_pass(state.pass, "periodic")
+    run_pass(state.pass, state.interrupt, "periodic")
     schedule(state.interval)
     {:noreply, state}
   end
@@ -52,12 +59,12 @@ defmodule BotArmyIntelligence.Sieve.Loop do
   @impl true
   def handle_cast(:trigger_now, state) do
     Logger.info("[SieveLoop] Manual pass: classifying the board now...")
-    run_pass(state.pass, "manual")
+    run_pass(state.pass, state.interrupt, "manual")
     {:noreply, state}
   end
 
   # A function-level rescue is the implicit try: the whole body is the guarded region.
-  defp run_pass(pass, label) do
+  defp run_pass(pass, interrupt, label) do
     case pass.() do
       {:ok, promotions} ->
         Logger.info("[SieveLoop] #{label} pass: " <> summary(promotions))
@@ -65,6 +72,10 @@ defmodule BotArmyIntelligence.Sieve.Loop do
       {:error, reason} ->
         Logger.warning("[SieveLoop] #{label} pass could not read the board: #{inspect(reason)}")
     end
+
+    # After every pass, not only the ones that promoted: a high whose page failed last
+    # tick is still undelivered, and the sweep is where that retry lives.
+    page(interrupt, label)
   rescue
     error ->
       Logger.error(
@@ -81,6 +92,29 @@ defmodule BotArmyIntelligence.Sieve.Loop do
       )
 
       :raised
+  end
+
+  defp page(interrupt, label) do
+    Logger.info("[SieveLoop] #{label} interrupt sweep: " <> describe_sweep(interrupt.()))
+  rescue
+    error ->
+      Logger.error(
+        "[SieveLoop] #{label} interrupt sweep raised: #{Exception.message(error)} — " <>
+          "the loop stays up; the promotions are already durable"
+      )
+
+      :raised
+  end
+
+  defp describe_sweep(%{high: nil} = report) do
+    "unavailable (#{Map.get(report, :unavailable)}) — the board could not be read"
+  end
+
+  defp describe_sweep(%{high: 0}), do: "no high promotions (quiet, not unavailable)"
+
+  defp describe_sweep(report) do
+    "high=#{report.high} sent=#{length(report.sent)} already_sent=" <>
+      "#{length(report.already_sent)} failed=#{length(report.failed)}"
   end
 
   defp summary([]) do

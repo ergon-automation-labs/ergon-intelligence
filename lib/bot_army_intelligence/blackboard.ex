@@ -39,6 +39,7 @@ defmodule BotArmyIntelligence.Blackboard do
   @max_metadata_bytes 16_384
   @max_list 200
   @max_by 128
+  @max_id 128
   @max_reason 2_048
   @max_scope 10
   @max_scope_bytes 64
@@ -353,6 +354,76 @@ defmodule BotArmyIntelligence.Blackboard do
       {:ok, promotions}
     end
   end
+
+  @doc """
+  Record that a promotion was handed to a channel, or that it could not be.
+
+  A delivery record is its own row (`interrupts.<promotion_id>`), never an edit of the
+  promotion: a promotion is an append-only snapshot of what the gate decided, while
+  "a human was paged" is a different fact about the same row. Writing it to the store
+  is also what makes paging idempotent across a restart — the sender asks the store
+  whether it already sent, instead of keeping a cursor in memory that a restart loses.
+
+  `status` is `"sent"` or `"failed"`; a failed record is kept so the next sweep retries
+  instead of the page disappearing into a log line.
+  """
+  @spec record_interrupt(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def record_interrupt(promotion_id, attrs, opts \\ []) when is_map(attrs) do
+    with {:ok, promotion_id} <- valid_id(promotion_id),
+         {:ok, status} <- interrupt_status(fetch(attrs, :status)),
+         {:ok, subject} <- text(attrs, :subject, @max_id),
+         {:ok, created_at} <- timestamp(attrs, opts) do
+      record = %{
+        "schema_version" => @schema_version,
+        "kind" => "interrupt",
+        "promotion_id" => promotion_id,
+        "status" => status,
+        "subject" => subject,
+        "tier" => fetch(attrs, :tier),
+        "hits" => fetch(attrs, :hits),
+        "detail" => blank(fetch(attrs, :detail)),
+        "created_at" => created_at
+      }
+
+      with :ok <- put(interrupt_key(promotion_id), record, opts) do
+        {:ok, record}
+      end
+    end
+  end
+
+  @doc "The delivery record for one promotion, or `{:error, :not_found}`."
+  @spec get_interrupt(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def get_interrupt(promotion_id, opts \\ []) do
+    with {:ok, promotion_id} <- valid_id(promotion_id) do
+      case read(interrupt_key(promotion_id), opts) do
+        {:ok, %{"kind" => "interrupt"} = record} -> {:ok, record}
+        {:ok, _other} -> {:error, :malformed_entry}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  @doc "Delivery records, newest first."
+  @spec list_interrupts(keyword()) :: {:ok, [map()]} | {:error, term()}
+  def list_interrupts(opts \\ []) do
+    with {:ok, contents} <- read_contents(opts) do
+      records =
+        contents
+        |> Enum.filter(fn {key, _} -> String.starts_with?(key, "interrupts.") end)
+        |> Enum.map(fn {_key, body} -> decode(body) end)
+        |> Enum.reject(&is_nil/1)
+        |> Enum.filter(&(&1["kind"] == "interrupt"))
+        |> Enum.sort_by(& &1["created_at"])
+        |> Enum.reverse()
+        |> Enum.take(limit(opts))
+
+      {:ok, records}
+    end
+  end
+
+  defp interrupt_status("sent"), do: {:ok, "sent"}
+  defp interrupt_status("failed"), do: {:ok, "failed"}
+  defp interrupt_status(other), do: {:error, {:invalid_status, other}}
 
   @tier_rank %{"low" => 0, "medium" => 1, "high" => 2}
 
@@ -883,6 +954,7 @@ defmodule BotArmyIntelligence.Blackboard do
   defp theory_key(id), do: "theories." <> id
   defp evidence_key(theory_id, id), do: "evidence.#{theory_id}." <> id
   defp promotion_key(theory_id, id), do: "promotions.#{theory_id}." <> id
+  defp interrupt_key(id), do: "interrupts." <> id
 
   defp id(attrs) do
     case fetch(attrs, :id) do

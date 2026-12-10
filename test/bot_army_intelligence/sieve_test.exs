@@ -212,6 +212,40 @@ defmodule BotArmyIntelligence.SieveTest do
       assert Process.alive?(pid)
     end
 
+    test "every pass is followed by an interrupt sweep" do
+      {:ok, _} = Board.start([claim("claim-a", [support(1), support(2), support(3)])])
+      test_pid = self()
+
+      {:ok, pid} =
+        Sieve.Loop.start_link(
+          pass: fn -> Sieve.pass(board: Board, now: @now) end,
+          interrupt: fn ->
+            send(test_pid, :swept)
+            %{high: 0, sent: [], already_sent: [], failed: []}
+          end,
+          offset: :timer.hours(1)
+        )
+
+      Sieve.Loop.trigger_now()
+      assert_receive :swept, 1_000
+      assert %{interval: _} = :sys.get_state(pid)
+    end
+
+    test "a sweep that raises does not take the loop down" do
+      {:ok, _} = Board.start([])
+
+      {:ok, pid} =
+        Sieve.Loop.start_link(
+          pass: fn -> Sieve.pass(board: Board, now: @now) end,
+          interrupt: fn -> raise "channel on fire" end,
+          offset: :timer.hours(1)
+        )
+
+      Sieve.Loop.trigger_now()
+      _ = :sys.get_state(pid)
+      assert Process.alive?(pid)
+    end
+
     test "a manual pass promotes through the store" do
       {:ok, _} = Board.start([claim("claim-a", [support(1), support(2), support(3)])])
 

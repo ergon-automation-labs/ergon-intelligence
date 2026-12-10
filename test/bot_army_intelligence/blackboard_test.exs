@@ -811,7 +811,9 @@ defmodule BotArmyIntelligence.BlackboardTest do
     test "a promotion listing can be asked by level and by day" do
       kv = start_kv()
       assert {:ok, _} = Blackboard.post_theory(%{"id" => "t1", "statement" => "a"}, opts(kv))
-      assert {:ok, _} = Blackboard.support("t1", %{"id" => "e1", "summary" => "it held"}, opts(kv))
+
+      assert {:ok, _} =
+               Blackboard.support("t1", %{"id" => "e1", "summary" => "it held"}, opts(kv))
 
       assert {:ok, _} =
                Blackboard.promote(
