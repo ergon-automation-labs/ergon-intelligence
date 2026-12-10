@@ -41,6 +41,7 @@ defmodule BotArmyIntelligence.Board do
     %{subject: "blackboard.promotions.list", name: "promotions.list", read: true},
     %{subject: "blackboard.sieve.pass", name: "sieve.pass"},
     %{subject: "blackboard.sieve.digest", name: "sieve.digest", read: true},
+    %{subject: "blackboard.sieve.interrupts", name: "interrupts.list", read: true},
     %{subject: "blackboard.theory.close", name: "theory.close"},
     %{subject: "blackboard.categories.list", name: "categories.list", read: true},
     %{subject: "blackboard.ask", name: "ask", read: true},
@@ -69,6 +70,8 @@ defmodule BotArmyIntelligence.Board do
       "Run the anti-fatigue gate: promote claims whose corroborations crossed three or five in a week",
     "sieve.digest" =>
       "What the gate promoted in the last day: high first, counts, and the thresholds that would fill it",
+    "interrupts.list" =>
+      "What the high tier paged: one delivery record per promotion, sent or failed, with the level and hits it carried",
     "categories.list" => "List the fixed theory categories with theory and evidence counts",
     "ask" =>
       "Ask the blackboard a question: ranked, linked articles, conclusions and claims whose words match. Read-only, no model",
@@ -174,6 +177,12 @@ defmodule BotArmyIntelligence.Board do
           ]
       )
     )
+  end
+
+  # The delivery half of the ladder: a digest says what crossed a line, this says whether
+  # anyone was told. A high promotion with no record here is a page that has not landed.
+  def answer("interrupts.list", params, opts) do
+    reply("interrupts", board(opts).list_interrupts(limit: Map.get(params, "limit")))
   end
 
   def answer("theory.close", params, opts) do

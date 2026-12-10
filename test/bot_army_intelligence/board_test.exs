@@ -9,6 +9,7 @@ defmodule BotArmyIntelligence.BoardTest.FakeBoard do
   def standing(_theory), do: "open"
   def promote(_id, attrs), do: {:ok, attrs}
   def list_promotions(_opts), do: {:ok, []}
+  def list_interrupts(_opts), do: {:ok, []}
   def close_theory(_id, attrs), do: {:ok, attrs}
 
   def list_theories(opts),
@@ -40,7 +41,7 @@ defmodule BotArmyIntelligence.BoardTest do
   test "every door is answered, named, and described" do
     doors = Board.doors()
 
-    assert length(doors) == 14
+    assert length(doors) == 15
 
     for %{subject: subject} <- doors do
       name = Board.name_for(subject)
@@ -68,6 +69,7 @@ defmodule BotArmyIntelligence.BoardTest do
     assert (@prefix <> "models.scorecard") in subjects
     assert (@prefix <> "blackboard.sieve.pass") in subjects
     assert (@prefix <> "blackboard.sieve.digest") in subjects
+    assert (@prefix <> "blackboard.sieve.interrupts") in subjects
 
     # The two doors that stay in the bridge until their closure moves with them: `link`
     # shares `Linker` with the hourly loop, `falsify` needs `Decision` and the model config.
@@ -85,6 +87,7 @@ defmodule BotArmyIntelligence.BoardTest do
                @prefix <> "blackboard.evidence.list",
                @prefix <> "blackboard.promotions.list",
                @prefix <> "blackboard.sieve.digest",
+               @prefix <> "blackboard.sieve.interrupts",
                @prefix <> "blackboard.categories.list",
                @prefix <> "blackboard.ask"
              ])
