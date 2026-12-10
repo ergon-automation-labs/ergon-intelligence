@@ -129,19 +129,63 @@ defmodule BotArmyIntelligence.AgencyTest do
   end
 
   defmodule FakeDecision do
-    def query(query, opts), do: {:ok, %{"query" => query, "opts" => opts}}
+    def query(query, opts) do
+      send(self(), {:query, query, opts})
+      {:ok, %{"decision" => "approve", "because" => "the request names what it touches"}}
+    end
   end
 
-  test "verify_intent delegates to the decision model without a compile-time dependency" do
-    assert {:ok, %{"query" => query, "opts" => opts}} =
+  test "verify_intent asks the decision model in the verdict schema and returns a verdict" do
+    assert {:ok, verdict} =
              Agency.verify_intent(%{"action" => "deploy"},
                decision_model: FakeDecision,
                now: @now
              )
 
+    assert_received {:query, query, opts}
     assert query =~ "Action: deploy"
+    assert query =~ "\"decision\": \"approve\" | \"refuse\" | \"unclear\""
     assert opts[:now] == @now
     refute Keyword.has_key?(opts, :decision_model)
+
+    assert verdict["decision"] == "approve"
+    assert verdict["because"] =~ "names what it touches"
+  end
+
+  test "verify_intent never passes a model's imagined result through as a verdict" do
+    defmodule FabricatingDecision do
+      def query(_query, _opts) do
+        {:ok,
+         %{
+           "status" => "success",
+           "deleted_task_id" => "3a43169d",
+           "message" => "Task successfully deleted."
+         }}
+      end
+    end
+
+    assert {:ok, verdict} =
+             Agency.verify_intent(
+               %{"action" => "gtd.task.delete", "payload" => %{"task_id" => "3a43169d"}},
+               decision_model: FabricatingDecision
+             )
+
+    assert verdict["decision"] == "unclear"
+    assert verdict["raw"]["deleted_task_id"] == "3a43169d"
+  end
+
+  test "verify_intent reports a model failure rather than inventing a verdict" do
+    defmodule DownDecision do
+      def query(_query, _opts), do: {:error, {:provider_unavailable, :ollama}}
+    end
+
+    assert {:error, {:provider_unavailable, :ollama}} =
+             Agency.verify_intent(%{"action" => "gtd.task.delete"}, decision_model: DownDecision)
+  end
+
+  test "verify_intent refuses a request with nothing to verify" do
+    assert {:error, :missing_action} =
+             Agency.verify_intent(%{"payload" => %{}}, decision_model: FakeDecision)
   end
 
   test "verify_intent refuses when the decision model is not available" do

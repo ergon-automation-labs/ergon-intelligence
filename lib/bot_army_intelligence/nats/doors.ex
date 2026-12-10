@@ -564,6 +564,14 @@ defmodule BotArmyIntelligence.NATS.Doors do
 
   # `Agency.verify_intent/2` reads atom keys, and an atom is not what JSON carries: the
   # door converts once, here, rather than teaching the classifier to read strings.
+  #
+  # The verdict is passed through as-is. It already has a fixed shape
+  # (`BotArmyIntelligence.Agency.Verdict`), so this door adds nothing to it -- and a door
+  # that reshaped a verdict would be a second opinion nobody asked for. An `unclear`
+  # verdict is a successful answer here: the caller was told, in a word it can act on,
+  # that the gate could not decide. Turning that into a success or an error would lose
+  # the difference between "no" and "cannot say", which is the whole reason for the
+  # third word. `:verdict_fn` is injectable so the contract is testable without a model.
   def answer(:agency_verify, params, _opts) do
     request = %{
       action: params["action"],
@@ -572,7 +580,9 @@ defmodule BotArmyIntelligence.NATS.Doors do
       session_id: params["session_id"] || "non-task-probe"
     }
 
-    case Agency.verify_intent(request) do
+    verify = Application.get_env(:bot_army_intelligence, :verdict_fn, &Agency.verify_intent/1)
+
+    case verify.(request) do
       {:ok, result} when is_map(result) ->
         {Reply.ok(result), []}
 

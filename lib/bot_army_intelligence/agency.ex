@@ -31,8 +31,9 @@ defmodule BotArmyIntelligence.Agency do
     rollback promote swap commit mutate
   )
 
-  @decision_model BotArmyIntelligence.Decision
+  alias BotArmyIntelligence.Agency.Verdict
 
+  @decision_model BotArmyIntelligence.Decision
   @type mode :: :synthesis | :execution
 
   @doc "Classify an action or intent as `:synthesis`, `:execution`, or unknown."
@@ -58,21 +59,36 @@ defmodule BotArmyIntelligence.Agency do
   Verify the intent of a request using the decision model.
 
   While `authorize/2` handles the mechanical permissions (approval, scope),
-  `verify_intent/2` asks the Sovereign Decision Model if the action is
+  `verify_intent/2` asks the Sovereign Decision Model whether the action is
   strategically appropriate given the provided context.
 
-  Returns `{:ok, verdict}` or `{:error, reason}`.
+  The answer is coerced into `BotArmyIntelligence.Agency.Verdict`: `decision` is
+  always one of `approve`, `refuse`, `unclear`, and anything the model says that
+  is not a verdict becomes `unclear` with its own words in `raw`. A model answer
+  that describes a result ("success", "deleted_task_id") is not a verdict and
+  must never be read as approval -- that happened once, for a real task.
+
+  Returns `{:ok, verdict}` or `{:error, reason}`. A request with no action is an
+  error rather than a verdict: there is nothing to verify.
   """
   @spec verify_intent(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def verify_intent(request, opts \\ []) when is_map(request) do
     action = fetch(request, :action) || fetch(request, :intent)
-    query = "Action: #{action}\nContext: #{inspect(request)}"
     model = Keyword.get(opts, :decision_model, @decision_model)
+    query_opts = Keyword.delete(opts, :decision_model)
 
-    if Code.ensure_loaded?(model) do
-      model.query(query, Keyword.delete(opts, :decision_model))
-    else
-      {:error, {:decision_model_unavailable, model}}
+    cond do
+      is_nil(action) ->
+        {:error, :missing_action}
+
+      not Code.ensure_loaded?(model) ->
+        {:error, {:decision_model_unavailable, model}}
+
+      true ->
+        case model.query(Verdict.prompt(action, request), query_opts) do
+          {:ok, answer} -> {:ok, Verdict.from_model_answer(answer, action)}
+          {:error, reason} -> {:error, reason}
+        end
     end
   end
 

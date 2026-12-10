@@ -134,4 +134,69 @@ defmodule BotArmyIntelligence.NATS.DoorsTest do
       if door.name == name, do: String.replace(door.subject, @prefix, "")
     end)
   end
+
+  describe "agency.verify carries the verdict, including the honest 'I cannot say'" do
+    setup do
+      previous = Application.get_env(:bot_army_intelligence, :verdict_fn)
+      on_exit(fn -> restore_verdict_fn(previous) end)
+      :ok
+    end
+
+    test "an unclear verdict is a delivered answer, not an error and not a success" do
+      Application.put_env(:bot_army_intelligence, :verdict_fn, fn _request ->
+        {:ok,
+         %{
+           "decision" => "unclear",
+           "because" => "the request names no task_id",
+           "missing" => ["task_id"],
+           "action" => "gtd.task.delete",
+           "source" => "model"
+         }}
+      end)
+
+      {body, []} =
+        Doors.answer(:agency_verify, %{"action" => "gtd.task.delete", "payload" => %{}}, [])
+
+      reply = Jason.decode!(body)
+
+      assert reply["ok"] == true
+      assert reply["data"]["decision"] == "unclear"
+      assert reply["data"]["because"] =~ "task_id"
+      assert reply["data"]["missing"] == ["task_id"]
+    end
+
+    test "a verdict is not reshaped by the door" do
+      verdict = %{
+        "decision" => "refuse",
+        "because" => "an open incident references this task",
+        "confidence" => 0.9,
+        "risk" => nil,
+        "action" => "gtd.task.delete",
+        "source" => "model",
+        "raw" => %{"decision" => "refuse"}
+      }
+
+      Application.put_env(:bot_army_intelligence, :verdict_fn, fn _ -> {:ok, verdict} end)
+
+      {body, []} = Doors.answer(:agency_verify, %{"action" => "gtd.task.delete"}, [])
+      assert Jason.decode!(body)["data"] == verdict
+    end
+
+    test "a verifier that fails is an error reply that names what failed" do
+      Application.put_env(:bot_army_intelligence, :verdict_fn, fn _ ->
+        {:error, {:provider_unavailable, :ollama}}
+      end)
+
+      {body, []} = Doors.answer(:agency_verify, %{"action" => "gtd.task.delete"}, [])
+      reply = Jason.decode!(body)
+
+      assert reply["ok"] == false
+      assert reply["error"] =~ "provider_unavailable"
+    end
+  end
+
+  defp restore_verdict_fn(nil), do: Application.delete_env(:bot_army_intelligence, :verdict_fn)
+
+  defp restore_verdict_fn(value),
+    do: Application.put_env(:bot_army_intelligence, :verdict_fn, value)
 end
