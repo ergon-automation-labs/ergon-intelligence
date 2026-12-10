@@ -292,6 +292,8 @@ defmodule BotArmyIntelligence.Blackboard do
          {:ok, scope} <- scope(attrs),
          {:ok, trust} <- trust(fetch(attrs, :trust)),
          {:ok, decision_id} <- optional_id(attrs, :decision_id),
+         {:ok, level} <- level(fetch(attrs, :tier)),
+         {:ok, hits} <- hits(fetch(attrs, :hits)),
          {:ok, created_at} <- timestamp(attrs, opts) do
       promotion = %{
         "schema_version" => @schema_version,
@@ -306,6 +308,8 @@ defmodule BotArmyIntelligence.Blackboard do
         "reason" => reason,
         "trust" => trust,
         "decision_id" => decision_id,
+        "tier" => level,
+        "hits" => hits,
         "created_at" => created_at
       }
 
@@ -325,13 +329,23 @@ defmodule BotArmyIntelligence.Blackboard do
     end
   end
 
-  @doc "All promotions, newest first, as self-contained snapshots."
+  @doc """
+  All promotions, newest first, as self-contained snapshots.
+
+  Options: `:limit`; `:min_tier` keeps one level and above (`"medium"` is the digest
+  query — what has recurred enough to be worth a line); `:since` keeps promotions created
+  at or after an ISO timestamp, so a digest asks about its own day rather than the board's
+  whole history.
+  """
   @spec list_promotions(keyword()) :: {:ok, [map()]} | {:error, term()}
   def list_promotions(opts \\ []) do
-    with {:ok, contents} <- read_contents(opts) do
+    with {:ok, min_tier} <- tier_floor(Keyword.get(opts, :min_tier)),
+         {:ok, since} <- since_filter(Keyword.get(opts, :since)),
+         {:ok, contents} <- read_contents(opts) do
       promotions =
         contents
         |> promotion_rows("promotions.")
+        |> Enum.filter(&(tier_at_least?(&1, min_tier) and created_since?(&1, since)))
         |> Enum.sort_by(& &1["created_at"])
         |> Enum.reverse()
         |> Enum.take(limit(opts))
@@ -339,6 +353,52 @@ defmodule BotArmyIntelligence.Blackboard do
       {:ok, promotions}
     end
   end
+
+  @tier_rank %{"low" => 0, "medium" => 1, "high" => 2}
+
+  defp tier_floor(nil), do: {:ok, nil}
+
+  defp tier_floor(value) when is_atom(value) do
+    value |> Atom.to_string() |> tier_floor()
+  end
+
+  defp tier_floor(value) when is_binary(value) do
+    if Map.has_key?(@tier_rank, value), do: {:ok, value}, else: {:error, {:invalid, :min_tier}}
+  end
+
+  defp tier_floor(_value), do: {:error, {:invalid, :min_tier}}
+
+  # A hand promotion carries no tier, and it is not below `medium` — a human judged it
+  # worth writing down, which is the same reason the gate exists.
+  defp tier_at_least?(_promotion, nil), do: true
+
+  defp tier_at_least?(%{"tier" => tier}, floor) when is_binary(tier) do
+    Map.get(@tier_rank, tier, 0) >= Map.fetch!(@tier_rank, floor)
+  end
+
+  defp tier_at_least?(_promotion, _floor), do: true
+
+  defp since_filter(nil), do: {:ok, nil}
+
+  defp since_filter(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, at, _offset} -> {:ok, at}
+      _ -> {:error, {:invalid, :since}}
+    end
+  end
+
+  defp since_filter(_value), do: {:error, {:invalid, :since}}
+
+  defp created_since?(_promotion, nil), do: true
+
+  defp created_since?(%{"created_at" => created_at}, since) when is_binary(created_at) do
+    case DateTime.from_iso8601(created_at) do
+      {:ok, at, _offset} -> DateTime.compare(at, since) != :lt
+      _ -> false
+    end
+  end
+
+  defp created_since?(_promotion, _since), do: false
 
   @doc """
   Theories, newest first, each with evidence counts and standing.
@@ -925,6 +985,17 @@ defmodule BotArmyIntelligence.Blackboard do
   defp trust(nil), do: {:ok, nil}
   defp trust(value) when is_number(value) and value >= 0 and value <= 1, do: {:ok, value}
   defp trust(_value), do: {:error, {:invalid, :trust}}
+
+  # A promotion carries the level the gate decided and the count behind it. Both are
+  # optional: a hand promotion is a judgement, and a judgement has no hit count to cite.
+  defp level(nil), do: {:ok, nil}
+  defp level(value) when value in ["low", "medium", "high"], do: {:ok, value}
+  defp level(value) when is_atom(value), do: level(Atom.to_string(value))
+  defp level(value), do: {:error, {:invalid, :tier, value}}
+
+  defp hits(nil), do: {:ok, nil}
+  defp hits(value) when is_integer(value) and value >= 0, do: {:ok, value}
+  defp hits(value), do: {:error, {:invalid, :hits, value}}
 
   defp optional_text(attrs, key, max_bytes) do
     case fetch(attrs, key) do

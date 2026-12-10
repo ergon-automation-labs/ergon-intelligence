@@ -34,6 +34,7 @@ defmodule BotArmyIntelligence.Application do
     Governor,
     Linker,
     Policy,
+    Sieve,
     Sovereign,
     StreamReader,
     Surprise
@@ -97,6 +98,9 @@ defmodule BotArmyIntelligence.Application do
       {Linker.Loop, [apply: true, max: 3]},
       {Sovereign.Loop, []},
       {Sovereign.Watchdog, []},
+      # The gate's clock: recurrence (3 corroborations in a week) promotes a claim to the
+      # digest tier, five interrupts. Without this the rule existed and nothing counted.
+      {Sieve.Loop, []},
       {BotArmyIntelligence.SessionSubscription, []},
       {BotArmyIntelligence.NATS.Consumer, []},
       {BotArmyIntelligence.Health, []}

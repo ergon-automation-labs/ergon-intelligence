@@ -4,7 +4,7 @@ defmodule BotArmyIntelligence.MixProject do
   def project do
     [
       app: :bot_army_intelligence,
-      version: "0.1.26",
+      version: "0.1.27",
       elixir: "~> 1.14",
       start_permanent: Mix.env() == :prod,
       deps: deps(),

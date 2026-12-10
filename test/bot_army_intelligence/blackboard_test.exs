@@ -38,7 +38,7 @@ defmodule BotArmyIntelligence.BlackboardTest do
 
   @moduletag :core
 
-  alias BotArmyIntelligence.Blackboard
+  alias BotArmyIntelligence.{Blackboard, Sieve}
   alias BotArmyIntelligence.BlackboardTest.{FailingKV, FakeKV, RaisingKV}
 
   @now ~U[2026-11-17 16:00:00Z]
@@ -768,6 +768,82 @@ defmodule BotArmyIntelligence.BlackboardTest do
     assert gaming == %{"category" => "gaming", "theories" => 1, "evidence" => 1}
 
     assert {:ok, %{"total_theories" => 2}} = Blackboard.categories(opts(kv, include_seed: true))
+  end
+
+  describe "the sieve pass" do
+    test "three corroborations inside the window promote the claim in the store" do
+      kv = start_kv()
+
+      assert {:ok, _} =
+               Blackboard.post_theory(
+                 %{
+                   "id" => "claim-rss_ai_stream-abc",
+                   "statement" => "the ai feed keeps saying one thing",
+                   "metadata" => %{"falsified_if" => "the rows stop saying it"}
+                 },
+                 opts(kv)
+               )
+
+      for {id, at} <- [{"e1", @now}, {"e2", @later}, {"e3", @later2}] do
+        assert {:ok, _} =
+                 Blackboard.support(
+                   "claim-rss_ai_stream-abc",
+                   %{"id" => id, "summary" => "row #{id} says so"},
+                   opts(kv, now: at)
+                 )
+      end
+
+      assert {:ok, [promotion]} =
+               Sieve.pass([board: Blackboard, now: @later2] ++ opts(kv, now: @later2))
+
+      assert promotion["theory_id"] == "claim-rss_ai_stream-abc"
+      assert promotion["tier"] == "medium"
+      assert promotion["hits"] == 3
+      assert promotion["by"] == "sieve"
+
+      assert {:ok, theory} = Blackboard.get_theory("claim-rss_ai_stream-abc", opts(kv))
+      assert Enum.map(theory["promotions"], & &1["tier"]) == ["medium"]
+
+      # A second pass is not a second promotion: the level is the id.
+      assert {:ok, []} = Sieve.pass([board: Blackboard, now: @later2] ++ opts(kv, now: @later2))
+    end
+
+    test "a promotion listing can be asked by level and by day" do
+      kv = start_kv()
+      assert {:ok, _} = Blackboard.post_theory(%{"id" => "t1", "statement" => "a"}, opts(kv))
+      assert {:ok, _} = Blackboard.support("t1", %{"id" => "e1", "summary" => "it held"}, opts(kv))
+
+      assert {:ok, _} =
+               Blackboard.promote(
+                 "t1",
+                 %{
+                   "id" => "p1",
+                   "by" => "abby",
+                   "scope" => ["nexus"],
+                   "reason" => "held",
+                   "tier" => "medium",
+                   "hits" => 3
+                 },
+                 opts(kv, now: @later)
+               )
+
+      assert {:ok, [%{"id" => "p1", "tier" => "medium"}]} =
+               Blackboard.list_promotions(opts(kv, min_tier: "medium"))
+
+      assert {:ok, []} = Blackboard.list_promotions(opts(kv, min_tier: "high"))
+
+      assert {:ok, [%{"id" => "p1"}]} =
+               Blackboard.list_promotions(opts(kv, since: "2026-11-17T15:00:00Z"))
+
+      assert {:ok, []} =
+               Blackboard.list_promotions(opts(kv, since: "2026-11-17T17:00:00Z"))
+
+      assert {:error, {:invalid, :min_tier}} =
+               Blackboard.list_promotions(opts(kv, min_tier: "urgent"))
+
+      assert {:error, {:invalid, :since}} =
+               Blackboard.list_promotions(opts(kv, since: "yesterday"))
+    end
   end
 
   defp start_kv do

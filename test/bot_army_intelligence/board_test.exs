@@ -40,7 +40,7 @@ defmodule BotArmyIntelligence.BoardTest do
   test "every door is answered, named, and described" do
     doors = Board.doors()
 
-    assert length(doors) == 12
+    assert length(doors) == 13
 
     for %{subject: subject} <- doors do
       name = Board.name_for(subject)
@@ -66,6 +66,7 @@ defmodule BotArmyIntelligence.BoardTest do
     assert (@prefix <> "blackboard.ask") in subjects
     assert (@prefix <> "insight.rate") in subjects
     assert (@prefix <> "models.scorecard") in subjects
+    assert (@prefix <> "blackboard.sieve.pass") in subjects
 
     # The two doors that stay in the bridge until their closure moves with them: `link`
     # shares `Linker` with the hourly loop, `falsify` needs `Decision` and the model config.
@@ -81,6 +82,7 @@ defmodule BotArmyIntelligence.BoardTest do
                @prefix <> "blackboard.theory.get",
                @prefix <> "blackboard.theories.list",
                @prefix <> "blackboard.evidence.list",
+               @prefix <> "blackboard.promotions.list",
                @prefix <> "blackboard.categories.list",
                @prefix <> "blackboard.ask"
              ])
@@ -98,6 +100,11 @@ defmodule BotArmyIntelligence.BoardTest do
              body("categories.list", %{}) |> elem(0)
 
     assert %{"data" => %{"promotions" => []}} = body("promotions.list", %{}) |> elem(0)
+
+    # The gate runs against whatever store the door was given; this fake asserts nothing,
+    # so the honest answer is "nothing crossed a line".
+    assert %{"data" => %{"sieve" => []}} =
+             body("sieve.pass", %{}) |> elem(0)
 
     assert %{"data" => %{"models" => %{"models" => []}}} =
              body("models.scorecard", %{}) |> elem(0)

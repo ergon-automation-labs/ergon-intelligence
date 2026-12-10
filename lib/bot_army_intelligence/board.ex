@@ -24,7 +24,7 @@ defmodule BotArmyIntelligence.Board do
   wake, the falsifier loop) also still run in the bridge.
   """
 
-  alias BotArmyIntelligence.{Blackboard, BoardAsk}
+  alias BotArmyIntelligence.{Blackboard, BoardAsk, Sieve}
   alias BotArmyLibraryRuntime.NATS.{Connection, Reply}
 
   @prefix "bridge.nexus.intelligence."
@@ -38,7 +38,8 @@ defmodule BotArmyIntelligence.Board do
     %{subject: "blackboard.theories.list", name: "theories.list", read: true},
     %{subject: "blackboard.evidence.list", name: "evidence.list", read: true},
     %{subject: "blackboard.theory.promote", name: "theory.promote"},
-    %{subject: "blackboard.promotions.list", name: "promotions.list"},
+    %{subject: "blackboard.promotions.list", name: "promotions.list", read: true},
+    %{subject: "blackboard.sieve.pass", name: "sieve.pass"},
     %{subject: "blackboard.theory.close", name: "theory.close"},
     %{subject: "blackboard.categories.list", name: "categories.list", read: true},
     %{subject: "blackboard.ask", name: "ask", read: true},
@@ -61,7 +62,10 @@ defmodule BotArmyIntelligence.Board do
     "theory.promote" => "Promote a supported theory into durable, append-only memory",
     "theory.close" =>
       "Retire a theory with a reason: closed is not refuted, it is no longer open",
-    "promotions.list" => "List promoted theory snapshots newest first",
+    "promotions.list" =>
+      "List promoted theory snapshots newest first, by tier and since when asked",
+    "sieve.pass" =>
+      "Run the anti-fatigue gate: promote claims whose corroborations crossed three or five in a week",
     "categories.list" => "List the fixed theory categories with theory and evidence counts",
     "ask" =>
       "Ask the blackboard a question: ranked, linked articles, conclusions and claims whose words match. Read-only, no model",
@@ -136,7 +140,21 @@ defmodule BotArmyIntelligence.Board do
   end
 
   def answer("promotions.list", params, opts) do
-    reply("promotions", board(opts).list_promotions(limit: Map.get(params, "limit")))
+    reply(
+      "promotions",
+      board(opts).list_promotions(
+        limit: Map.get(params, "limit"),
+        min_tier: Map.get(params, "min_tier"),
+        since: Map.get(params, "since")
+      )
+    )
+  end
+
+  # The anti-fatigue gate, on demand: classify the newest theories and promote the ones
+  # whose corroborations crossed a line. The loop runs the same pass on a timer, so this
+  # door exists for an operator and for a digest that wants today's levels now.
+  def answer("sieve.pass", _params, opts) do
+    reply("sieve", Sieve.pass(Keyword.take(opts, [:board, :now, :scan])))
   end
 
   def answer("theory.close", params, opts) do
