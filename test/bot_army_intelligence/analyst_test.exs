@@ -12,6 +12,13 @@ defmodule BotArmyIntelligence.AnalystTest do
     end
   end
 
+  defmodule DegradedDecision do
+    def query_with_provenance(_prompt) do
+      Process.put(:decision_calls, Process.get(:decision_calls, 0) + 1)
+      {:error, {:degraded_provider, "{:queue_full, :anthropic}"}}
+    end
+  end
+
   @gate_pair %{gate: "local", threshold: 0.5, partner: "test-writer"}
 
   defp gate_answer(probability) do
@@ -156,6 +163,33 @@ defmodule BotArmyIntelligence.AnalystTest do
                decision: NoSignalDecision
              )
 
+    assert Process.get(:decision_calls) == 1
+  end
+
+  # 2026-12-10 02:22: every candidate in a pass hit the degraded fallback and the pass logged
+  # "Generated 0 insights" — the line a quiet board produces. An outage is its own answer.
+  test "a degraded reply is an outage, not a no-signal" do
+    assert {:error, :degraded} =
+             Analyst.synthesize_insight(theory(),
+               pair: %{gate: nil, threshold: 0.5, partner: "writer"},
+               decision: DegradedDecision
+             )
+  end
+
+  test "the pass stops at the first degraded answer instead of asking every candidate" do
+    theories =
+      for i <- 1..3,
+          do:
+            Map.merge(theory(), %{"id" => "theory-#{i}", "evidence_counts" => %{"support" => 4}})
+
+    assert {:error, :degraded_providers} =
+             Analyst.analyze_blackboard(
+               list: fn -> {:ok, theories} end,
+               pair: %{gate: nil, threshold: 0.5, partner: "writer"},
+               decision: DegradedDecision
+             )
+
+    # Three candidates, one call: the lane is down for all of them.
     assert Process.get(:decision_calls) == 1
   end
 

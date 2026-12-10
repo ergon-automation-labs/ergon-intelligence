@@ -219,10 +219,28 @@ defmodule BotArmyIntelligence.Decision do
     )
   end
 
+  # An llm outage is answered, not failed. When the providers are down the llm bot returns a
+  # reply marked `degraded: true` whose `content` is a human sentence, not JSON:
+  #
+  #     "LLM providers are temporarily unavailable. I can still return partial context and
+  #      deterministic checks, or you can retry in a few seconds for full model-backed output."
+  #
+  # Decoded, that becomes `{:invalid_json, %Jason.DecodeError{data: "LLM providers…"}}`, which
+  # every caller logs as a bad answer. Measured 2026-12-10 02:22: a whole Analyst pass failed
+  # this way, candidate after candidate, and reported "Generated 0 insights" — the same line a
+  # genuinely quiet board produces. `scripts/analyst_pass.py` already refuses on the same
+  # condition; here the decoder names it, so a caller can stop instead of spending 30 s per
+  # remaining theory to learn the same thing.
+  @degraded_marker "LLM providers are temporarily unavailable"
+
   defp decode_result(%{"content" => content} = result) when is_binary(content) do
-    case decode_json(content) do
-      {:ok, decision} -> {:ok, decision, provenance(result)}
-      {:error, _reason} = error -> error
+    if degraded_reply?(result, content) do
+      {:error, {:degraded_provider, result["degrade_reason"]}}
+    else
+      case decode_json(content) do
+        {:ok, decision} -> {:ok, decision, provenance(result)}
+        {:error, _reason} = error -> error
+      end
     end
   end
 
@@ -231,6 +249,11 @@ defmodule BotArmyIntelligence.Decision do
   end
 
   defp decode_result(other), do: {:error, {:unexpected_reply, other}}
+
+  # The flag is the signal; the sentence is the fallback for a reply that lost its flag.
+  defp degraded_reply?(result, content) do
+    result["degraded"] == true or String.starts_with?(String.trim(content), @degraded_marker)
+  end
 
   defp provenance(result) do
     %{

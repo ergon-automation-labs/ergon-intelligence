@@ -14,6 +14,11 @@ defmodule BotArmyIntelligence.Analyst.Loop do
   # Frequency of the background analysis pass.
   @default_interval :timer.hours(6)
 
+  # An outage pass is retried on a short clock. The lane was down, so nothing was decided; a
+  # minute-long outage that waits for the six-hour tick is a silent half-day of no insights, and
+  # it is indistinguishable from a quiet board unless something tries again.
+  @default_retry_interval :timer.minutes(15)
+
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
@@ -21,19 +26,20 @@ defmodule BotArmyIntelligence.Analyst.Loop do
   @impl true
   def init(opts) do
     interval = Keyword.get(opts, :interval, @default_interval)
+    retry_interval = Keyword.get(opts, :retry_interval, @default_retry_interval)
     # The pass itself is injectable so the guard below can be tested with a pass
     # that raises. Production always gets the real one.
     analyze = Keyword.get(opts, :analyze, &Analyst.analyze_blackboard/0)
     schedule_analysis(interval)
-    {:ok, %{interval: interval, analyze: analyze}}
+    {:ok, %{interval: interval, retry_interval: retry_interval, analyze: analyze}}
   end
 
   @impl true
   def handle_info(:analyze, state) do
     Logger.info("[AnalystLoop] Periodic trigger: analyzing blackboard...")
-    run_pass(state.analyze, "periodic")
+    next = next_delay(run_pass(state.analyze, "periodic"), state)
 
-    schedule_analysis(state.interval)
+    schedule_analysis(next)
     {:noreply, state}
   end
 
@@ -57,14 +63,29 @@ defmodule BotArmyIntelligence.Analyst.Loop do
           "[AnalystLoop] #{label} pass raised: #{Exception.message(e)} — " <>
             "the loop stays up and the next tick is still armed"
         )
+
+        :raised
     catch
       kind, reason ->
         Logger.error(
           "[AnalystLoop] #{label} pass #{kind}: #{inspect(reason)} — " <>
             "the loop stays up and the next tick is still armed"
         )
+
+        :raised
     end
   end
+
+  defp next_delay({:error, :degraded_providers}, state) do
+    Logger.warning(
+      "[AnalystLoop] last pass hit an llm outage, not an empty board; retrying in " <>
+        "#{div(state.retry_interval, 60_000)} min instead of #{div(state.interval, 60_000)} min"
+    )
+
+    state.retry_interval
+  end
+
+  defp next_delay(_result, state), do: state.interval
 
   defp schedule_analysis(interval) do
     Process.send_after(self(), :analyze, interval)

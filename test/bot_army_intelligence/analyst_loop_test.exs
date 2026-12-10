@@ -27,4 +27,40 @@ defmodule BotArmyIntelligence.AnalystLoopTest do
     GenServer.cast(Loop, :trigger_now)
     assert_receive :ran, 1_000
   end
+
+  # An outage pass decides nothing, so waiting six hours turns a one-minute outage into half a
+  # day of no insights. Measured 2026-12-10: the 02:22 pass died entirely on degraded replies and
+  # the next one was not until 06:02.
+  test "a degraded pass is retried on the short clock, not the six-hour one" do
+    parent = self()
+
+    analyze = fn ->
+      send(parent, :ran)
+      {:error, :degraded_providers}
+    end
+
+    start_supervised!({Loop, interval: 60_000, retry_interval: 50, analyze: analyze})
+
+    send(Loop, :analyze)
+
+    assert_receive :ran, 1_000
+    # The retry, not the interval: with the 60 s interval this second pass never arrives.
+    assert_receive :ran, 1_000
+  end
+
+  test "a pass that decided something keeps the six-hour clock" do
+    parent = self()
+
+    analyze = fn ->
+      send(parent, :ran)
+      {:ok, 2}
+    end
+
+    start_supervised!({Loop, interval: 60_000, retry_interval: 50, analyze: analyze})
+
+    send(Loop, :analyze)
+
+    assert_receive :ran, 1_000
+    refute_receive :ran, 300
+  end
 end

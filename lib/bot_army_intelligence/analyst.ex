@@ -8,8 +8,8 @@ defmodule BotArmyIntelligence.Analyst do
   """
 
   require Logger
-  alias BotArmyIntelligence.{Decision, Gate, SovereignStore}
   alias BotArmyIntelligence.Blackboard
+  alias BotArmyIntelligence.{Decision, Gate, SovereignStore}
 
   # Minimum evidence items before a theory is considered for synthesis
   @analysis_threshold 3
@@ -51,16 +51,19 @@ defmodule BotArmyIntelligence.Analyst do
   def analyze_blackboard, do: analyze_blackboard([])
 
   @doc """
-  As `analyze_blackboard/0`, with the gate and the decision module injectable.
+  As `analyze_blackboard/0`, with the gate, the decision module and the board injectable.
 
-  Options: `:pair` / `:request` (the gate, see `Gate.worth_writing?/2`) and
-  `:decision` (a module with `query_with_provenance/1`, for tests).
+  Options: `:pair` / `:request` (the gate, see `Gate.worth_writing?/2`), `:decision` (a module
+  with `query_with_provenance/1`) and `:list` (a function returning `{:ok, theories}`), both for
+  tests — the halt on a degraded lane is a property of the pass, so it needs the pass to be
+  callable without a broker.
   """
   @spec analyze_blackboard(keyword()) :: {:ok, integer()} | {:error, term()}
   def analyze_blackboard(opts) when is_list(opts) do
     Logger.info("[Analyst] Starting synthesis pass...")
+    list = Keyword.get(opts, :list, &Blackboard.list_theories/0)
 
-    case Blackboard.list_theories() do
+    case list.() do
       {:ok, theories} ->
         # Filter for theories with enough evidence to be meaningful
         candidates =
@@ -76,22 +79,44 @@ defmodule BotArmyIntelligence.Analyst do
           Logger.info("[Analyst] No high-signal clusters found for synthesis.")
           {:ok, 0}
         else
-          count =
-            candidates
-            |> Enum.map(&synthesize_insight(&1, opts))
-            |> Enum.count(fn res -> match?({:ok, _}, res) end)
-
-          # Update top insights in SovereignStore
-          update_top_insights()
-
-          Logger.info("[Analyst] Synthesis pass complete. Generated #{count} insights.")
-          {:ok, count}
+          candidates
+          |> run_candidates(opts)
+          |> finish_pass()
         end
 
       {:error, reason} ->
         Logger.error("[Analyst] Failed to list theories: #{inspect(reason)}")
         {:error, reason}
     end
+  end
+
+  defp run_candidates(candidates, opts) do
+    Enum.reduce_while(candidates, {0, false}, fn theory, {count, _halted} ->
+      case synthesize_insight(theory, opts) do
+        {:ok, _} -> {:cont, {count + 1, false}}
+        # An outage is not a candidate's problem: every remaining theory would ask the same
+        # dead lane and pay the same timeout to hear it.
+        {:error, :degraded} -> {:halt, {count, true}}
+        _other -> {:cont, {count, false}}
+      end
+    end)
+  end
+
+  defp finish_pass({count, true}) do
+    Logger.error(
+      "[Analyst] Pass stopped after #{count} insight(s): the llm lane answered " <>
+        "degraded (providers unavailable). That is an outage, not a quiet board."
+    )
+
+    {:error, :degraded_providers}
+  end
+
+  defp finish_pass({count, false}) do
+    # Update top insights in SovereignStore
+    update_top_insights()
+
+    Logger.info("[Analyst] Synthesis pass complete. Generated #{count} insights.")
+    {:ok, count}
   end
 
   defp metadata(theory) when is_map(theory), do: theory["metadata"] || %{}
@@ -260,8 +285,18 @@ defmodule BotArmyIntelligence.Analyst do
         {:error, :unexpected_result}
 
       {:error, reason} ->
-        Logger.error("[Analyst] Decision query failed for #{theory_id}: #{inspect(reason)}")
-        {:error, reason}
+        if match?({:degraded_provider, _}, reason) do
+          Logger.error(
+            "[Analyst] #{theory_id} got the degraded fallback (#{inspect(reason)}): the llm " <>
+              "providers are unavailable, so there is no answer to read. Not an insight, not " <>
+              "a no-signal."
+          )
+
+          {:error, :degraded}
+        else
+          Logger.error("[Analyst] Decision query failed for #{theory_id}: #{inspect(reason)}")
+          {:error, reason}
+        end
     end
   end
 

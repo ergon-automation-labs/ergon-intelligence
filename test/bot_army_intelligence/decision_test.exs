@@ -138,6 +138,55 @@ defmodule BotArmyIntelligence.DecisionTest do
                  status: fn _ -> :unused end
                )
     end
+
+    # 2026-12-10 02:22: an Analyst pass logged one invalid_json per theory and then "Generated 0
+    # insights", which is the line a quiet board produces. The reply carried `degraded: true`.
+    test "a degraded reply is an outage, named as one, not a bad answer" do
+      submit = fn _envelope, _opts -> {:ok, %{"job_id" => "job-3"}} end
+
+      status = fn "job-3" ->
+        {:ok,
+         %{
+           "ok" => true,
+           "status" => "completed",
+           "result" => %{
+             "content" =>
+               "LLM providers are temporarily unavailable. I can still return partial context " <>
+                 "and deterministic checks, or you can retry in a few seconds for full " <>
+                 "model-backed output.",
+             "model_used" => "deterministic_fallback",
+             "provider" => "local_fallback",
+             "degraded" => true,
+             "degrade_reason" => "{:queue_full, :anthropic}"
+           }
+         }}
+      end
+
+      assert {:error, {:degraded_provider, "{:queue_full, :anthropic}"}} =
+               Decision.query_with_provenance("question",
+                 model: "test-model",
+                 submit: submit,
+                 status: status,
+                 now: @now
+               )
+    end
+
+    test "the sentence alone is enough when a reply lost its degraded flag" do
+      submit = fn _envelope, _opts ->
+        {:ok,
+         %{
+           "content" =>
+             "  LLM providers are temporarily unavailable. I can still return partial context"
+         }}
+      end
+
+      assert {:error, {:degraded_provider, nil}} =
+               Decision.query_with_provenance("question",
+                 model: "test-model",
+                 submit: submit,
+                 status: fn _ -> :unused end
+               )
+    end
   end
 
   describe "decode_json/1" do
