@@ -55,25 +55,23 @@ defmodule BotArmyIntelligence.Analyst.Loop do
   # fleet another six hours of silence that looked like a healthy, quiet board.
   # The pass's failure is worth a log line; it is not worth the clock.
   defp run_pass(analyze, label) do
-    try do
-      analyze.()
-    rescue
-      e ->
-        Logger.error(
-          "[AnalystLoop] #{label} pass raised: #{Exception.message(e)} — " <>
-            "the loop stays up and the next tick is still armed"
-        )
+    analyze.()
+  rescue
+    e ->
+      Logger.error(
+        "[AnalystLoop] #{label} pass raised: #{Exception.message(e)} — " <>
+          "the loop stays up and the next tick is still armed"
+      )
 
-        :raised
-    catch
-      kind, reason ->
-        Logger.error(
-          "[AnalystLoop] #{label} pass #{kind}: #{inspect(reason)} — " <>
-            "the loop stays up and the next tick is still armed"
-        )
+      :raised
+  catch
+    kind, reason ->
+      Logger.error(
+        "[AnalystLoop] #{label} pass #{kind}: #{inspect(reason)} — " <>
+          "the loop stays up and the next tick is still armed"
+      )
 
-        :raised
-    end
+      :raised
   end
 
   defp next_delay({:error, :degraded_providers}, state) do
