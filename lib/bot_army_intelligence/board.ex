@@ -40,6 +40,7 @@ defmodule BotArmyIntelligence.Board do
     %{subject: "blackboard.theory.promote", name: "theory.promote"},
     %{subject: "blackboard.promotions.list", name: "promotions.list", read: true},
     %{subject: "blackboard.sieve.pass", name: "sieve.pass"},
+    %{subject: "blackboard.sieve.digest", name: "sieve.digest", read: true},
     %{subject: "blackboard.theory.close", name: "theory.close"},
     %{subject: "blackboard.categories.list", name: "categories.list", read: true},
     %{subject: "blackboard.ask", name: "ask", read: true},
@@ -66,6 +67,8 @@ defmodule BotArmyIntelligence.Board do
       "List promoted theory snapshots newest first, by tier and since when asked",
     "sieve.pass" =>
       "Run the anti-fatigue gate: promote claims whose corroborations crossed three or five in a week",
+    "sieve.digest" =>
+      "What the gate promoted in the last day: high first, counts, and the thresholds that would fill it",
     "categories.list" => "List the fixed theory categories with theory and evidence counts",
     "ask" =>
       "Ask the blackboard a question: ranked, linked articles, conclusions and claims whose words match. Read-only, no model",
@@ -155,6 +158,22 @@ defmodule BotArmyIntelligence.Board do
   # door exists for an operator and for a digest that wants today's levels now.
   def answer("sieve.pass", _params, opts) do
     reply("sieve", Sieve.pass(Keyword.take(opts, [:board, :now, :scan])))
+  end
+
+  # The reader half of the ladder: what crossed a line in the last day, high first, with
+  # the thresholds that would fill an empty answer.
+  def answer("sieve.digest", params, opts) do
+    reply(
+      "sieve",
+      Sieve.Digest.build(
+        Keyword.take(opts, [:board, :now]) ++
+          [
+            window_hours: Map.get(params, "window_hours"),
+            since: Map.get(params, "since"),
+            limit: Map.get(params, "limit")
+          ]
+      )
+    )
   end
 
   def answer("theory.close", params, opts) do

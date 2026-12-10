@@ -85,6 +85,17 @@ defmodule BotArmyIntelligence.Sieve do
   def rank(_tier), do: 0
 
   @doc """
+  The ladder itself, for a surface that has to explain what would fill it.
+
+  A quiet gate and a broken gate look identical from the outside, and a digest that
+  prints an empty heading reads as the second. One reader of these numbers keeps a card
+  and the gate from drifting apart.
+  """
+  def thresholds do
+    %{"medium_hits" => @medium_hits, "high_hits" => @high_hits, "window_days" => @window_days}
+  end
+
+  @doc """
   True when `tier` is a level above `last`.
 
   Transitions, not thresholds: a claim that keeps being corroborated past five hits must

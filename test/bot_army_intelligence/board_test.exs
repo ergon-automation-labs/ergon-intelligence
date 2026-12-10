@@ -40,7 +40,7 @@ defmodule BotArmyIntelligence.BoardTest do
   test "every door is answered, named, and described" do
     doors = Board.doors()
 
-    assert length(doors) == 13
+    assert length(doors) == 14
 
     for %{subject: subject} <- doors do
       name = Board.name_for(subject)
@@ -67,6 +67,7 @@ defmodule BotArmyIntelligence.BoardTest do
     assert (@prefix <> "insight.rate") in subjects
     assert (@prefix <> "models.scorecard") in subjects
     assert (@prefix <> "blackboard.sieve.pass") in subjects
+    assert (@prefix <> "blackboard.sieve.digest") in subjects
 
     # The two doors that stay in the bridge until their closure moves with them: `link`
     # shares `Linker` with the hourly loop, `falsify` needs `Decision` and the model config.
@@ -83,6 +84,7 @@ defmodule BotArmyIntelligence.BoardTest do
                @prefix <> "blackboard.theories.list",
                @prefix <> "blackboard.evidence.list",
                @prefix <> "blackboard.promotions.list",
+               @prefix <> "blackboard.sieve.digest",
                @prefix <> "blackboard.categories.list",
                @prefix <> "blackboard.ask"
              ])
@@ -105,6 +107,11 @@ defmodule BotArmyIntelligence.BoardTest do
     # so the honest answer is "nothing crossed a line".
     assert %{"data" => %{"sieve" => []}} =
              body("sieve.pass", %{}) |> elem(0)
+
+    # The digest is a read: an empty window is a complete answer carrying the thresholds
+    # that would fill it, so a card can say why it is empty.
+    assert %{"data" => %{"sieve" => %{"counts" => %{"total" => 0}, "needs" => %{"medium_hits" => 3}}}} =
+             body("sieve.digest", %{}) |> elem(0)
 
     assert %{"data" => %{"models" => %{"models" => []}}} =
              body("models.scorecard", %{}) |> elem(0)
