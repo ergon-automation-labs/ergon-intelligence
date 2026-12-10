@@ -16,7 +16,14 @@ defmodule BotArmyIntelligence.SieveTest.Board do
     )
   end
 
-  def stop, do: Agent.stop(__MODULE__)
+  def stop do
+    case Process.whereis(__MODULE__) do
+      nil -> :ok
+      _pid -> Agent.stop(__MODULE__)
+    end
+  catch
+    :exit, _reason -> :ok
+  end
 
   def list_theories(_opts), do: Agent.get(__MODULE__, &{:ok, &1.theories})
 
@@ -123,7 +130,7 @@ defmodule BotArmyIntelligence.SieveTest do
 
   describe "a pass" do
     setup do
-      on_exit(fn -> if Process.whereis(Board), do: Board.stop() end)
+      on_exit(&Board.stop/0)
       :ok
     end
 
@@ -192,7 +199,7 @@ defmodule BotArmyIntelligence.SieveTest do
 
   describe "the loop" do
     setup do
-      on_exit(fn -> if Process.whereis(Board), do: Board.stop() end)
+      on_exit(&Board.stop/0)
       :ok
     end
 
