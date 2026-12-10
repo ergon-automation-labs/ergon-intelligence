@@ -7,6 +7,17 @@ defmodule BotArmyIntelligence.ClustersTest do
 
   defp row(id, summary), do: %{"id" => id, "summary" => summary, "stance" => "support"}
 
+  # The shape `bot_army_rss_polling` actually posts: a summary that wraps the headline in the
+  # producer's own prefix, and the headline itself as metadata.title.
+  defp feed_row(id, title) do
+    %{
+      "id" => id,
+      "summary" => "High-signal RSS item: #{title}",
+      "stance" => "support",
+      "metadata" => %{"title" => title, "url" => "https://example.test/#{id}"}
+    }
+  end
+
   describe "tokens/1" do
     test "keeps subject words and drops function words, numbers and ids" do
       tokens =
@@ -29,6 +40,16 @@ defmodule BotArmyIntelligence.ClustersTest do
 
     test "text that is not text has no tokens" do
       assert Clusters.tokens(nil) == MapSet.new()
+    end
+  end
+
+  describe "default_text/1" do
+    test "a row is about its title, not the sentence the producer wrapped it in" do
+      assert Clusters.default_text(feed_row("e1", "Beyond Booleans")) == "Beyond Booleans"
+    end
+
+    test "a row with no title is about its summary" do
+      assert Clusters.default_text(row("e1", "the model was slow")) == "the model was slow"
     end
   end
 
@@ -98,6 +119,37 @@ defmodule BotArmyIntelligence.ClustersTest do
       groups = Clusters.group(rows, threshold: 0.1, min_size: 3)
       assert [first | _] = groups
       assert first.size == 4
+    end
+
+    # Measured on the live board 2026-12-10: every stream's tail has its producer's summary prefix
+    # on all forty rows, so those three tokens were in common with every other row and the whole
+    # tail became ONE group of forty unrelated headlines. A hand-written fixture cannot fail this
+    # way, which is why the fixture is the real producer's shape.
+    test "a producer's summary prefix does not become the subject" do
+      unrelated =
+        [
+          "Beyond Booleans (2025)",
+          "The x86-64 levels do not match the hardware",
+          "Today is my last day at Anthropic",
+          "Wonder where generic drug names come from",
+          "Unpatched critical vulnerabilities in Orjson"
+        ]
+        |> Enum.with_index(1)
+        |> Enum.map(fn {title, n} -> feed_row("u#{n}", title) end)
+
+      assert Clusters.group(unrelated) == []
+    end
+
+    test "rows that share a subject still group when their summaries share a prefix" do
+      rows = [
+        feed_row("e1", "Software engineering at Google"),
+        feed_row("e2", "How software engineering is changing"),
+        feed_row("e3", "Inference engineering for software engineers"),
+        feed_row("e4", "Unpatched critical vulnerabilities in Orjson")
+      ]
+
+      assert [%{size: 3, rows: grouped}] = Clusters.group(rows)
+      refute Enum.any?(grouped, &(&1["id"] == "e4"))
     end
 
     test "a fingerprint names the exact rows, so a re-run over the same rows keeps the id" do

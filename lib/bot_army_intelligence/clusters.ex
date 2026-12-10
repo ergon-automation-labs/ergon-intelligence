@@ -14,6 +14,24 @@ defmodule BotArmyIntelligence.Clusters do
   weakness rule and the same refusal claim filed three times. The number is a default, not a law;
   a caller that wants tighter groups passes a higher `:threshold`.
 
+  ## Compare the subject, not the sentence the producer wrapped it in
+
+  The text compared is `metadata.title` when a row has one, else `summary`. A producer's summary
+  carries its own formatting, and formatting is shared vocabulary: every feed row's summary here
+  begins `"High-signal RSS item: "`, so three tokens were in all forty rows, and at `0.18` the
+  whole tail of all three streams collapsed into **one group of forty unrelated headlines**
+  (measured 2026-12-10 against the live board). The same rows compared by title gave what the
+  grouping exists for: `rss_engineering_stream` a group of four about software engineering and a
+  group of three about open models, `rss_macro_stream` a group of five Federal Reserve
+  announcements — and `rss_ai_stream` **no group at all**, because forty headlines about forty
+  things is not a pattern. Nothing here is a knob on that: a summary is prose *about* a row, and
+  a title is what the row is about.
+
+  A unit test cannot see this. Fixtures written by hand have no producer, so the boilerplate that
+  bridged every real row was missing from them; the regression test now builds rows in the shape
+  `bot_army_rss_polling` actually posts (`test/.../clusters_test.exs`, "a producer's summary
+  prefix does not become the subject").
+
   ## Why star clustering and not single linkage
 
   Single linkage joins a row to *any* member, so one generic row is a bridge and forty unrelated
@@ -55,7 +73,7 @@ defmodule BotArmyIntelligence.Clusters do
   Options: `:threshold` (default `#{@default_threshold}`), `:min_size` (default
   `#{@default_min_size}` — fewer than three rows is an anecdote, not a pattern), `:max_clusters`
   (default `#{@default_max_clusters}`), and `:text` — the function that turns a row into the text
-  to compare, default `& &1["summary"]`.
+  to compare, default `&default_text/1` (`metadata.title`, else `summary`).
 
   Returns groups newest-first by seed, each `%{rows: [...], size: n, fingerprint: "..."}`; a row
   with no subject words left after stopword removal is its own group and is dropped with the rest
@@ -66,7 +84,7 @@ defmodule BotArmyIntelligence.Clusters do
     threshold = Keyword.get(opts, :threshold, @default_threshold)
     min_size = Keyword.get(opts, :min_size, @default_min_size)
     max_clusters = Keyword.get(opts, :max_clusters, @default_max_clusters)
-    text = Keyword.get(opts, :text, & &1["summary"])
+    text = Keyword.get(opts, :text, &default_text/1)
 
     rows
     |> Enum.map(fn row -> {row, tokens(text.(row))} end)
@@ -90,6 +108,23 @@ defmodule BotArmyIntelligence.Clusters do
     |> Enum.sort_by(&{-&1.size, &1.fingerprint})
     |> Enum.take(max_clusters)
   end
+
+  @doc """
+  The text a row is about: its title when it has one, else its summary.
+
+  Public because a caller that wants the same choice in its own comparison should not write a
+  second version of it — and because the reason it is not `summary` belongs in one place (see the
+  moduledoc: a producer's summary prefix is shared by every row and bridges them all).
+  """
+  @spec default_text(map()) :: String.t()
+  def default_text(row) when is_map(row) do
+    case row["metadata"] do
+      %{"title" => title} when is_binary(title) and title != "" -> title
+      _ -> row["summary"] || ""
+    end
+  end
+
+  def default_text(_row), do: ""
 
   @doc """
   The subject words of one row, as a set: lowercased, urls and ids dropped, stopwords gone.
