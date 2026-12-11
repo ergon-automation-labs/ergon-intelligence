@@ -505,8 +505,9 @@ defmodule BotArmyIntelligence.Blackboard do
   `:include_seed` (default `false`) keeps theories posted by the seed script;
   `:evidence` (default `true`) — `false` leaves each `"evidence"` list empty and keeps
   counts and standing, so a long board still fits in one reply; `:evidence_limit` keeps the
-  newest N rows of each theory (counts and standing are computed before the cap, so a capped
-  page loses prose and never the number a reader is judging).
+  newest N rows of each theory, default `#{@default_list_evidence_limit}` (counts and standing are
+  computed before the cap, so a capped page loses prose and never the number a reader is judging,
+  and `evidence_total` names how many rows the theory has).
   """
   @spec list_theories(keyword()) :: {:ok, [map()]} | {:error, term()}
   def list_theories(opts \\ []) do
@@ -1192,19 +1193,32 @@ defmodule BotArmyIntelligence.Blackboard do
   defp drop_evidence(theories, _), do: theories
 
   # A page of fifty theories still carried every row each theory ever collected, which is how a
-  # list read grew past the connection limit. Rows are kept in the ascending order `fit_evidence/2`
-  # trims from, so a page that then needs to shrink still drops the oldest row first.
+  # list read grew past the connection limit (measured 2026-12-11: 6,325,355 bytes). A list is a
+  # page: the newest `@default_list_evidence_limit` rows of each theory, with `evidence_total`
+  # naming how many exist, so a short list never reads as a short theory. `evidence_limit`
+  # raises or lowers it; `theory.get` is the read that returns a theory whole (within budget).
+  @default_list_evidence_limit 5
+
   defp cap_rows(theories, opts) do
     case Keyword.get(opts, :evidence_limit) do
-      n when is_integer(n) and n >= 0 ->
-        Enum.map(theories, fn theory ->
-          rows = Enum.sort_by(theory["evidence"] || [], &(&1["created_at"] || ""))
-          Map.put(theory, "evidence", Enum.take(rows, -n))
-        end)
-
-      _ ->
-        theories
+      n when is_integer(n) and n >= 0 -> Enum.map(theories, &cap_rows_of(&1, n))
+      _ -> Enum.map(theories, &cap_rows_of(&1, @default_list_evidence_limit))
     end
+  end
+
+  defp cap_rows_of(theory, n) do
+    rows = Enum.sort_by(theory["evidence"] || [], &(&1["created_at"] || ""))
+    total = theory["evidence_total"] || length(rows)
+    kept = Enum.take(rows, -n)
+
+    theory =
+      if length(kept) == total and not Map.has_key?(theory, "evidence_total") do
+        theory
+      else
+        Map.merge(theory, %{"evidence_returned" => length(kept), "evidence_total" => total})
+      end
+
+    Map.put(theory, "evidence", kept)
   end
 
   defp limit(opts) do

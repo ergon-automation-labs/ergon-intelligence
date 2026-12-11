@@ -297,6 +297,28 @@ defmodule BotArmyIntelligence.BlackboardTest do
     assert {:ok, [none]} = Blackboard.list_theories(opts(kv, evidence_limit: 0))
     assert none["evidence"] == []
     assert none["evidence_counts"] == full["evidence_counts"]
+
+    # No `evidence_limit` at all: the page keeps the newest five rows per theory, not
+    # every row the theory ever collected. `evidence_total` says what is missing.
+    for i <- 5..7 do
+      assert {:ok, _} =
+               Blackboard.post_evidence(
+                 "t1",
+                 %{
+                   "id" => "e#{i}",
+                   "stance" => "support",
+                   "summary" => "row #{i}",
+                   "source" => "test",
+                   "created_at" => "2026-11-17T16:0#{i}:00Z"
+                 },
+                 opts(kv)
+               )
+    end
+
+    assert {:ok, [page]} = Blackboard.list_theories(opts(kv))
+    assert Enum.map(page["evidence"], & &1["id"]) == ["e3", "e4", "e5", "e6", "e7"]
+    assert page["evidence_total"] == 7
+    assert page["evidence_counts"]["support"] == 7
   end
 
   test "support and refute make a theory contested without editing it" do
