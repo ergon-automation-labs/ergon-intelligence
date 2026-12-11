@@ -190,19 +190,19 @@ defmodule BotArmyIntelligence.Board do
   end
 
   def answer("theories.list", params, opts) do
-    reply(
-      "theories",
-      board(opts).list_theories(
-        limit: Map.get(params, "limit"),
-        category: Map.get(params, "category"),
-        include_seed: Map.get(params, "include_seed") == true,
-        # `!= false`, not `== true`: the default is the one the caller has always been
-        # given, and a move that also changes the default changes what every reader sees.
-        # A page that carries too much comes back as the short oversize answer instead,
-        # which names `evidence`, `limit` and `since` so the reader can narrow it.
-        evidence: Map.get(params, "evidence") != false
-      )
+    board(opts).list_theories(
+      limit: Map.get(params, "limit"),
+      category: Map.get(params, "category"),
+      include_seed: Map.get(params, "include_seed") == true,
+      # `!= false`, not `== true`: the default is the one the caller has always been
+      # given, and a move that also changes the default changes what every reader sees.
+      # A page that carries too much is trimmed by `fit_theories/2` below and says so,
+      # which is the one answer a reader can act on: the newest theories, and how many
+      # there were.
+      evidence: Map.get(params, "evidence") != false,
+      evidence_limit: Map.get(params, "evidence_limit")
     )
+    |> reply_page("theories", opts)
   end
 
   # Rows, not counts: asking "what landed this week" used to mean pulling sixty theories
@@ -287,6 +287,26 @@ defmodule BotArmyIntelligence.Board do
     do: {:ok, Blackboard.fit_evidence(theory, reply_budget(opts))}
 
   defp fit_theory_reply(other, _opts), do: other
+
+  # A list read is a page, not a dump. The live board's default `theories.list` measured
+  # 6,325,355 bytes against a 943,718-byte connection, so the honest answer was never
+  # delivered at all. Fit the page, and when rows were left out say how many there were:
+  # a short page must never read as a short board.
+  defp reply_page({:ok, rows}, key, opts) when is_list(rows) do
+    fitted = Blackboard.fit_theories(rows, reply_budget(opts))
+    total = length(rows)
+
+    data =
+      if length(fitted) == total do
+        %{key => fitted}
+      else
+        %{key => fitted, "#{key}_total" => total, "#{key}_truncated" => true}
+      end
+
+    {Reply.ok(data), []}
+  end
+
+  defp reply_page(other, key, _opts), do: reply(key, other)
 
   # What the reply may weigh, leaving room for the envelope `Reply.ok` wraps it in.
   defp reply_budget(opts) do

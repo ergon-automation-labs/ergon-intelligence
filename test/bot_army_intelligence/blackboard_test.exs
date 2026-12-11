@@ -210,6 +210,95 @@ defmodule BotArmyIntelligence.BlackboardTest do
     end
   end
 
+  describe "fit_theories/2" do
+    defp page(n) do
+      for i <- 1..n do
+        %{
+          "id" => "t#{i}",
+          "created_at" => "2026-12-11T10:00:#{String.pad_leading("#{i}", 2, "0")}Z",
+          "statement" => String.duplicate("y", 200),
+          "evidence_counts" => %{"support" => 3, "refute" => 0, "context" => 0},
+          "evidence" =>
+            for(j <- 1..3, do: %{"id" => "e#{i}-#{j}", "summary" => String.duplicate("z", 200)})
+        }
+      end
+    end
+
+    defp page_size(rows), do: rows |> Jason.encode!() |> byte_size()
+
+    test "a page that fits is returned as it is, newest first" do
+      rows = page(4)
+      assert Blackboard.fit_theories(rows, page_size(rows)) == rows
+    end
+
+    test "an oversize page keeps the newest theories that fit and drops the oldest first" do
+      rows = page(20)
+      budget = div(page_size(rows), 4)
+
+      fit = Blackboard.fit_theories(rows, budget)
+
+      assert page_size(fit) <= budget
+      assert length(fit) in 1..19
+      assert Enum.map(fit, & &1["id"]) == Enum.map(Enum.take(rows, length(fit)), & &1["id"])
+      assert List.last(fit)["id"] == "t#{length(fit)}"
+    end
+
+    test "it keeps as many theories as fit, not fewer" do
+      rows = page(20)
+      budget = div(page_size(rows), 4)
+      fit = Blackboard.fit_theories(rows, budget)
+
+      refute page_size(Enum.take(rows, length(fit) + 1)) <= budget
+    end
+
+    test "a budget too small for one theory keeps the newest one with no rows, not an empty page" do
+      fit = Blackboard.fit_theories(page(10), 10)
+
+      assert length(fit) == 1
+      assert hd(fit)["id"] == "t1"
+      assert hd(fit)["evidence"] == []
+      assert hd(fit)["evidence_total"] == 3
+      assert hd(fit)["evidence_counts"] == %{"support" => 3, "refute" => 0, "context" => 0}
+    end
+
+    test "an empty board is an empty page, not an error" do
+      assert Blackboard.fit_theories([], 10) == []
+    end
+  end
+
+  test "a list read caps rows per theory but keeps the counts" do
+    kv = start_kv()
+    assert {:ok, _} = Blackboard.post_theory(%{"id" => "t1", "statement" => "it holds"}, opts(kv))
+
+    for i <- 1..4 do
+      assert {:ok, _} =
+               Blackboard.post_evidence(
+                 "t1",
+                 %{
+                   "id" => "e#{i}",
+                   "stance" => "support",
+                   "summary" => "row #{i}",
+                   "source" => "test",
+                   "created_at" => "2026-11-17T16:0#{i}:00Z"
+                 },
+                 opts(kv)
+               )
+    end
+
+    assert {:ok, [full]} = Blackboard.list_theories(opts(kv))
+    assert length(full["evidence"]) == 4
+    assert full["evidence_counts"]["support"] == 4
+
+    assert {:ok, [capped]} = Blackboard.list_theories(opts(kv, evidence_limit: 2))
+    assert Enum.map(capped["evidence"], & &1["id"]) == ["e3", "e4"]
+    assert capped["evidence_counts"] == full["evidence_counts"]
+    assert capped["standing"] == full["standing"]
+
+    assert {:ok, [none]} = Blackboard.list_theories(opts(kv, evidence_limit: 0))
+    assert none["evidence"] == []
+    assert none["evidence_counts"] == full["evidence_counts"]
+  end
+
   test "support and refute make a theory contested without editing it" do
     kv = start_kv()
     assert {:ok, _} = Blackboard.post_theory(%{"id" => "t1", "statement" => "it holds"}, opts(kv))

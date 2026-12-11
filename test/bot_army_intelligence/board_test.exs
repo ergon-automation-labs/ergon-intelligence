@@ -12,8 +12,25 @@ defmodule BotArmyIntelligence.BoardTest.FakeBoard do
   def list_interrupts(_opts), do: {:ok, []}
   def close_theory(_id, attrs), do: {:ok, attrs}
 
-  def list_theories(opts),
-    do: {:ok, [%{"id" => "theory-1", "evidence_count" => 3, "opts" => inspect(opts)}]}
+  def list_theories(opts) do
+    case Keyword.get(opts, :limit) do
+      "huge" -> {:ok, big_page(40)}
+      _ -> {:ok, [%{"id" => "theory-1", "evidence_count" => 3, "opts" => inspect(opts)}]}
+    end
+  end
+
+  def big_page(n) do
+    for i <- 1..n do
+      %{
+        "id" => "t#{i}",
+        "created_at" => "2026-12-11T10:00:#{String.pad_leading("#{i}", 2, "0")}Z",
+        "statement" => String.duplicate("y", 4_000),
+        "standing" => "open",
+        "evidence" =>
+          for(j <- 1..10, do: %{"id" => "e#{i}-#{j}", "summary" => String.duplicate("z", 4_000)})
+      }
+    end
+  end
 
   def list_evidence(_opts), do: {:ok, [%{"stance" => "support", "id" => "e1"}]}
   def evidence(_id), do: {:ok, [%{"stance" => "support", "id" => "e1"}]}
@@ -173,5 +190,38 @@ defmodule BotArmyIntelligence.BoardTest do
 
     assert reply["ok"] == false
     assert effects == []
+  end
+
+  test "theories.list hands the reader's evidence_limit to the board" do
+    {reply, _effects} = body("theories.list", %{"evidence_limit" => 2})
+
+    assert reply["data"]["theories"] |> hd() |> Map.fetch!("opts") =~ "evidence_limit: 2"
+  end
+
+  test "a page that fits is the page the board gave, with no truncation keys" do
+    {reply, _effects} = body("theories.list", %{})
+
+    assert [_] = reply["data"]["theories"]
+    refute Map.has_key?(reply["data"], "theories_truncated")
+  end
+
+  test "an oversize page is trimmed to the connection and says how many existed" do
+    # Measured live on 2026-12-11: the default list reply was 6,325,355 bytes against a
+    # 943,718-byte connection, so the caller got an oversize refusal instead of the board.
+    {reply, _effects} = body("theories.list", %{"limit" => "huge"})
+
+    data = reply["data"]
+
+    assert reply["ok"] == true
+    assert data["theories_truncated"] == true
+    assert data["theories_total"] == 40
+    assert length(data["theories"]) < 40
+    refute data["theories"] == []
+
+    assert byte_size(Jason.encode!(data)) < 943_718
+
+    # Newest first: the page keeps a contiguous run from the top of the board.
+    ids = Enum.map(data["theories"], & &1["id"])
+    assert ids == Enum.map(Enum.take(FakeBoard.big_page(40), length(ids)), & &1["id"])
   end
 end

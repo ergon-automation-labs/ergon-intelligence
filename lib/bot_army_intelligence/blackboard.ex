@@ -227,6 +227,33 @@ defmodule BotArmyIntelligence.Blackboard do
   `evidence_returned` is how many came back, `evidence_total` how many exist. Counts and
   standing are not touched. A theory that already fits is returned as it is.
   """
+  @doc """
+  The list trimmed, if it must be, to encode within `budget` bytes, newest first.
+
+  A list read is a page, not a dump: measured 2026-12-11, the default `theories.list` reply on
+  the live board was 6,325,355 bytes and the connection carried 943,718, so every caller got the
+  oversize refusal instead of the board. Oldest theories are dropped first — the page is sorted
+  newest first, so what remains is what a reader asked for. A board too large for even one
+  theory keeps the newest one and trims its evidence (`fit_evidence/2`) rather than answering an
+  empty list, because an empty list reads as "no theories".
+  """
+  @spec fit_theories([map()], non_neg_integer()) :: [map()]
+  def fit_theories(theories, budget) do
+    if encoded_size(theories) <= budget do
+      theories
+    else
+      keep =
+        largest_fit(0, length(theories), fn k ->
+          encoded_size(Enum.take(theories, k)) <= budget
+        end)
+
+      case Enum.take(theories, keep) do
+        [] -> [fit_evidence(hd(theories), budget)]
+        kept -> kept
+      end
+    end
+  end
+
   @spec fit_evidence(map(), non_neg_integer()) :: map()
   def fit_evidence(theory, budget) do
     if encoded_size(theory) <= budget do
@@ -477,7 +504,9 @@ defmodule BotArmyIntelligence.Blackboard do
   Options: `:category` keeps one group (a slug from `categories/1`);
   `:include_seed` (default `false`) keeps theories posted by the seed script;
   `:evidence` (default `true`) — `false` leaves each `"evidence"` list empty and keeps
-  counts and standing, so a long board still fits in one reply.
+  counts and standing, so a long board still fits in one reply; `:evidence_limit` keeps the
+  newest N rows of each theory (counts and standing are computed before the cap, so a capped
+  page loses prose and never the number a reader is judging).
   """
   @spec list_theories(keyword()) :: {:ok, [map()]} | {:error, term()}
   def list_theories(opts \\ []) do
@@ -518,6 +547,7 @@ defmodule BotArmyIntelligence.Blackboard do
         |> Enum.reverse()
         |> Enum.take(limit(opts))
         |> drop_evidence(Keyword.get(opts, :evidence, true))
+        |> cap_rows(opts)
 
       {:ok, theories}
     end
@@ -1160,6 +1190,22 @@ defmodule BotArmyIntelligence.Blackboard do
 
   defp drop_evidence(theories, false), do: Enum.map(theories, &Map.put(&1, "evidence", []))
   defp drop_evidence(theories, _), do: theories
+
+  # A page of fifty theories still carried every row each theory ever collected, which is how a
+  # list read grew past the connection limit. Rows are kept in the ascending order `fit_evidence/2`
+  # trims from, so a page that then needs to shrink still drops the oldest row first.
+  defp cap_rows(theories, opts) do
+    case Keyword.get(opts, :evidence_limit) do
+      n when is_integer(n) and n >= 0 ->
+        Enum.map(theories, fn theory ->
+          rows = Enum.sort_by(theory["evidence"] || [], &(&1["created_at"] || ""))
+          Map.put(theory, "evidence", Enum.take(rows, -n))
+        end)
+
+      _ ->
+        theories
+    end
+  end
 
   defp limit(opts) do
     case Keyword.get(opts, :limit, 50) do
