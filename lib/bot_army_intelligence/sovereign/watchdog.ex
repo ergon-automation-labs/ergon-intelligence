@@ -26,10 +26,22 @@ defmodule BotArmyIntelligence.Sovereign.Watchdog do
   def handle_continue(:connect, state) do
     case GenServer.call(Connection, :get_connection, 5_000) do
       {:ok, conn} ->
-        # Watch energy records, task completions, and pulse heartbeats
+        # Watch energy records, task completions, and pulse heartbeats.
+        #
+        # Completions arrive as the EVENT `events.gtd.task.completed`, not as the
+        # DOOR `bridge.task.complete`. A door is one caller and one reply; the
+        # watchdog only wants to observe, so subscribing to the door made it a
+        # second subscriber on a request/reply subject — `/subsz` on air reported
+        # two `bridge.task.complete` responders (cid 92812 = this watchdog,
+        # 364395 = the bridge that answers), and that reads as a duplicate-responder
+        # bug to anyone who asks. It is the same family as a door two nodes answer:
+        # the ambiguity is in the subject, not in the code that watches.
+        #
+        # The event also carries the task itself, so the `bridge.task.get` round
+        # trip this used to make per completion is gone.
         subjects = [
           "wife_care.energy.record",
-          "bridge.task.complete",
+          "events.gtd.task.completed",
           "bridge.sovereign.nudge.clear"
         ]
 
@@ -53,7 +65,7 @@ defmodule BotArmyIntelligence.Sovereign.Watchdog do
         analyze_energy(msg.body)
         {:noreply, %{state | latest_energy: msg.body}}
 
-      "bridge.task.complete" ->
+      "events.gtd.task.completed" ->
         analyze_completion(msg.body)
         {:noreply, state}
 
@@ -100,27 +112,34 @@ defmodule BotArmyIntelligence.Sovereign.Watchdog do
     end
   end
 
-  defp analyze_completion(body) do
-    case Jason.decode(body) do
-      {:ok, payload} ->
-        task_id = Map.get(payload, "task_id")
+  @doc """
+  The task behind an `events.gtd.task.completed` body, or `:error`.
 
+  The event embeds the finished task (`payload.task`), which is everything the
+  experiment check needs — the old path read the door and then asked
+  `bridge.task.get` for the same task it had just been handed.
+  """
+  def completed_task(body) when is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, %{"payload" => %{"task" => %{} = task}}} -> {:ok, task}
+      {:ok, %{"task_id" => task_id}} when is_binary(task_id) -> fetch_task(task_id)
+      _ -> :error
+    end
+  end
+
+  def completed_task(_), do: :error
+
+  defp analyze_completion(body) do
+    case completed_task(body) do
+      {:ok, task} ->
         Logger.info(
-          "[Sovereign.Watchdog] Task completed: #{task_id}. Analyzing for experiment alignment..."
+          "[Sovereign.Watchdog] Task completed: #{Map.get(task, "id")}. " <>
+            "Analyzing for experiment alignment..."
         )
 
-        # Fetch task details to check if it's a Growth Experiment
-        case fetch_task(task_id) do
-          {:ok, task} ->
-            if is_experiment?(task) do
-              trigger_reflection_nudge(task)
-            end
+        if is_experiment?(task), do: trigger_reflection_nudge(task)
 
-          {:error, _} ->
-            :ok
-        end
-
-      _ ->
+      :error ->
         :ok
     end
   end
