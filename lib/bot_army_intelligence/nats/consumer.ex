@@ -29,6 +29,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   alias BotArmyLibraryCore.NATS.Decoder
   alias BotArmyLibraryRuntime.NATS.Connection
   alias BotArmyLibraryRuntime.NATS.Reply
+  alias BotArmyLibraryRuntime.NATS.Requirements
 
   @reconnect_delay_ms 5000
   @version Mix.Project.config()[:version]
@@ -149,6 +150,28 @@ defmodule BotArmyIntelligence.NATS.Consumer do
 
   @all_subjects @subjects ++ @board_subjects ++ @intelligence_subjects
 
+  # The one door here that cannot answer without a field: the weekly series asks its caller
+  # for the day the window begins. The row is where both the refusal and the advertised
+  # `required:` come from, so they cannot drift.
+  @requires %{
+    "bridge.nexus.intelligence.ledger.dates" => ["start"]
+  }
+
+  # What a caller may expect to be told it forgot, published with the subject list.
+  @advertised_subjects Enum.map(
+                         @all_subjects,
+                         &Map.put(&1, :required, Requirements.required(@requires, &1.subject))
+                       )
+
+  # A door added to @all_subjects without a row is advertised as needing nothing, which is a
+  # claim this file cannot check — so the two lists are compared here, at compile time, where
+  # the omission fails the build instead of the caller.
+  rows_without_subject = Map.keys(@requires) -- Enum.map(@all_subjects, & &1.subject)
+
+  if rows_without_subject != [] do
+    raise "@requires names subjects this bot does not answer: #{inspect(rows_without_subject)}"
+  end
+
   @subject_kinds Map.new(@all_subjects, fn %{subject: subject, kind: kind} ->
                    {subject, kind}
                  end)
@@ -208,7 +231,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
           |> Enum.filter(&(not is_nil(&1)))
 
         # Register subjects for runtime discovery
-        BotArmyLibraryRuntime.Registry.register("intelligence", @all_subjects, @version)
+        BotArmyLibraryRuntime.Registry.register("intelligence", @advertised_subjects, @version)
 
         Process.send_after(self(), :registry_heartbeat, @registry_heartbeat_ms)
 
@@ -399,6 +422,16 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   # The weekly series' raw material: which days each ledger was written on. The
   # caller owns the week window (and the marks it draws on top), so it says where the
   # window starts and buckets the dates itself.
+  @doc "The subject list this bot registers, each door carrying the fields it needs."
+  def advertised_subjects, do: @advertised_subjects
+
+  @doc false
+  # Public so a test can read the refusal without a broker: `answer/3` publishes.
+  def refuse_missing(subject, params) do
+    required = Requirements.required(@requires, subject)
+    Requirements.refuse(subject, required, Requirements.missing(params, required))
+  end
+
   defp handle_dates(msg, state) do
     params = decode_params(msg.body)
     publish_read_receipt(state, msg.topic)
@@ -415,7 +448,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
           end
 
         _ ->
-          Reply.error("start is required: the ISO date the window begins", :invalid_input)
+          refuse_missing("bridge.nexus.intelligence.ledger.dates", params)
       end
 
     answer(msg, body, state)
