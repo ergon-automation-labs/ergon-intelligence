@@ -79,5 +79,27 @@ defmodule BotArmyIntelligence.NATS.ConsumerRefusalTest do
       assert others != []
       assert Enum.all?(others, &(&1.required == []))
     end
+
+    test "every registration site hands over the advertised list" do
+      # Two sites register this bot — on connect and on the registry heartbeat — and the
+      # heartbeat's list is the one that survives, because it runs every few seconds.
+      # A grep is the only way to see that from here, so it is bounded to the file and
+      # excludes comments, the same way the fleet's other source-reading tests do.
+      source =
+        __DIR__
+        |> Path.join("../../../lib/bot_army_intelligence/nats/consumer.ex")
+        |> Path.expand()
+        |> File.read!()
+        |> String.split("\n")
+        |> Enum.reject(&String.starts_with?(String.trim(&1), "#"))
+        |> Enum.join("\n")
+
+      sites =
+        Regex.scan(~r/Registry\.register\("intelligence", (@\w+)/, source)
+        |> Enum.map(fn [_, list] -> list end)
+
+      assert sites != []
+      assert Enum.uniq(sites) == ["@advertised_subjects"]
+    end
   end
 end

@@ -256,7 +256,11 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     # simultaneously converges on NOTHING: every registry subscribes after
     # its peers' single broadcast, then the sweep wipes even local entries.
     if state.conn do
-      BotArmyLibraryRuntime.Registry.register("intelligence", @all_subjects, @version)
+      # The SAME list as the connect-time registration. There are two registration
+      # sites and the heartbeat runs every few seconds, so a list that differs here is
+      # the one that wins: this line used `@all_subjects`, and every `required:` the
+      # contract advertised was overwritten within seconds of boot.
+      BotArmyLibraryRuntime.Registry.register("intelligence", @advertised_subjects, @version)
       Process.send_after(self(), :registry_heartbeat, @registry_heartbeat_ms)
     end
 
