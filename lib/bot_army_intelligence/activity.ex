@@ -11,13 +11,23 @@ defmodule BotArmyIntelligence.Activity do
   and the census could not tell them apart.
 
   `ActivityRecorder` subscribes `outcomes.>` and this module keeps one row per
-  (bot, category, metric, day) in `outcome_activity` — `events`, `failures` (`value` of
-  `0`/`false` is how the fleet spells a failed outcome: `chore_create_failed`,
-  `workout_log_failed`), and when it was first and last seen.
+  (bot, category, metric, day) in `outcome_activity` — `events`, `failures`, `refusals`,
+  and when it was first and last seen.
 
-  Two numbers, not one, because they answer different questions. `events` says the bot
-  acted. `failures == events` says it acted and everything failed, which is not silence
-  and must not be reported as such.
+  Three numbers, not one, because they answer different questions. `events` says someone
+  knocked. `failures == events` says the bot tried and everything failed. **`refusals`
+  is a fourth kind of fact and is not a failure**: the fleet spells a refused request as
+  `value: 0` under a name that says the *request* was bad — `workout_log_invalid`,
+  `chore_create_invalid`, `terrain.review.rejected`. The bot did not attempt the work it
+  refused, so counting that as work that failed reports a stranger's empty body as the
+  bot's bad day. Measured 2026-12-15: 22 `workout_log_invalid` events from callers who
+  sent no `workout_type`, and a fleet that read as having failed 26 times while every
+  successful door on it was answering in single-digit milliseconds.
+
+  `value in [0, false]` is how the fleet spells a failure, and it is how a refusal is
+  spelled too — so the metric's *name* is what separates them (`refusal?/1`). A metric
+  called `workout_log_failed` is the bot's own failure; one called `workout_log_invalid`
+  is a caller's.
 
   The window defaults to a week: shorter than that and a bot whose door is only knocked on
   paydays reads as dead, longer and a bot that broke yesterday still looks fine.
@@ -35,12 +45,13 @@ defmodule BotArmyIntelligence.Activity do
   # its own beginning cannot be read as a window.
   @upsert """
   INSERT INTO outcome_activity
-    (bot_name, category, metric_name, day, events, failures, first_at, last_at, inserted_at, updated_at)
-  VALUES ($1, $2, $3, $4, 1, $5, $6, $7, now(), now())
+    (bot_name, category, metric_name, day, events, failures, refusals, first_at, last_at, inserted_at, updated_at)
+  VALUES ($1, $2, $3, $4, 1, $5, $6, $7, $8, now(), now())
   ON CONFLICT (bot_name, category, metric_name, day)
   DO UPDATE SET
     events = outcome_activity.events + 1,
     failures = outcome_activity.failures + EXCLUDED.failures,
+    refusals = outcome_activity.refusals + EXCLUDED.refusals,
     last_at = GREATEST(outcome_activity.last_at, EXCLUDED.last_at),
     updated_at = now()
   """
@@ -49,6 +60,7 @@ defmodule BotArmyIntelligence.Activity do
   SELECT bot_name,
          SUM(events)::bigint AS events,
          SUM(failures)::bigint AS failures,
+         SUM(refusals)::bigint AS refusals,
          COUNT(DISTINCT category)::bigint AS categories,
          MAX(last_at) AS last_at
   FROM outcome_activity
@@ -60,6 +72,7 @@ defmodule BotArmyIntelligence.Activity do
   @known_sql """
   SELECT bot_name,
          SUM(events)::bigint AS events,
+         SUM(refusals)::bigint AS refusals,
          MIN(first_at) AS first_at,
          MAX(last_at) AS last_at
   FROM outcome_activity
@@ -82,7 +95,8 @@ defmodule BotArmyIntelligence.Activity do
       at = emitted_at(event)
       day = DateTime.to_date(at)
 
-      params = [bot, category, metric, day, failure_count(event["value"]), at, at]
+      {failures, refusals} = counts(metric, event["value"])
+      params = [bot, category, metric, day, failures, refusals, at, at]
 
       case (Keyword.get(opts, :repo) || Repo).query(@upsert, params) do
         {:ok, _} -> {:ok, day}
@@ -122,6 +136,7 @@ defmodule BotArmyIntelligence.Activity do
                "name" => row["bot_name"],
                "events" => row["events"],
                "failures" => row["failures"],
+               "refusals" => row["refusals"],
                "categories" => row["categories"],
                "last_at" => iso(row["last_at"])
              }
@@ -129,6 +144,7 @@ defmodule BotArmyIntelligence.Activity do
          "totals" => %{
            "events" => Enum.sum(Enum.map(window, &(&1["events"] || 0))),
            "failures" => Enum.sum(Enum.map(window, &(&1["failures"] || 0))),
+           "refusals" => Enum.sum(Enum.map(window, &(&1["refusals"] || 0))),
            "bots" => length(window)
          },
          # When the first outcome this bot has ever stored was written. `nil` means the
@@ -140,6 +156,7 @@ defmodule BotArmyIntelligence.Activity do
              %{
                "name" => row["bot_name"],
                "events" => row["events"],
+               "refusals" => row["refusals"],
                "first_at" => iso(row["first_at"]),
                "last_at" => iso(row["last_at"])
              }
@@ -186,10 +203,34 @@ defmodule BotArmyIntelligence.Activity do
   defp text(value) when is_atom(value) and not is_nil(value), do: {:ok, Atom.to_string(value)}
   defp text(_), do: :error
 
+  @doc """
+  Whether this metric names a refusal — a request the bot would not act on.
+
+  The name is the only signal there is: a refusal is published with `value: 0`, exactly
+  like a failure. The last word of the metric says the *request* was bad, not the day.
+  """
+  @refusal_words ~w(invalid refused rejected denied)
+
+  @spec refusal?(String.t() | nil) :: boolean()
+  def refusal?(metric) when is_binary(metric) do
+    # The fleet writes both `.` and `_` as a separator (`terrain.review.rejected`,
+    # `workout_log_invalid`), so the word that decides is the last one in either spelling.
+    metric |> String.split([".", "_"]) |> List.last() |> Kernel.in(@refusal_words)
+  end
+
+  def refusal?(_), do: false
+
   # The fleet spells a failed outcome as `value: 0` (and the boolean equivalent); a
-  # success is `1`. Anything else — a rate, a count — is not a failure signal.
-  defp failure_count(value) when value in [0, false], do: 1
-  defp failure_count(_), do: 0
+  # success is `1`. Anything else — a rate, a count — is not a failure signal. A refusal
+  # is spelled the same way and is split out by name, because a bot that declined an
+  # empty request did not try and fail.
+  defp counts(metric, value) do
+    if value in [0, false] do
+      if refusal?(metric), do: {0, 1}, else: {1, 0}
+    else
+      {0, 0}
+    end
+  end
 
   defp emitted_at(event) do
     case event["recorded_at"] do

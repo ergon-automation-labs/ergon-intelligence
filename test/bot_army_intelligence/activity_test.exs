@@ -72,6 +72,39 @@ defmodule BotArmyIntelligence.ActivityTest do
     end
   end
 
+  test "a refused request is not a failure of the bot's own work" do
+    # The fleet spells both with `value: 0`, so only the name can separate them. This is
+    # the bug that made the fleet read as broken on its best day: 22 callers sent no
+    # `workout_type`, every one was refused, and the census called it 22 failures.
+    for metric <- ["workout_log_invalid", "chore_create_invalid", "terrain.review.rejected"] do
+      Repo.respond([{:ok, %{columns: [], rows: []}}])
+      {:ok, _} = Activity.record(event(%{"metric_name" => metric, "value" => 0}), repo: Repo)
+      {_sql, params} = List.last(Repo.calls())
+      assert Enum.at(params, 4) == 0, "#{metric} was counted as a failure"
+      assert Enum.at(params, 5) == 1, "#{metric} was not counted as a refusal"
+    end
+
+    # The bot's own failures stay failures.
+    for metric <- ["workout_log_failed", "session_end_failed", "chore_create_error"] do
+      Repo.respond([{:ok, %{columns: [], rows: []}}])
+      {:ok, _} = Activity.record(event(%{"metric_name" => metric, "value" => 0}), repo: Repo)
+      {_sql, params} = List.last(Repo.calls())
+      assert Enum.at(params, 4) == 1, "#{metric} was not counted as a failure"
+      assert Enum.at(params, 5) == 0
+    end
+  end
+
+  test "the refusal rule is one function, and it reads the name" do
+    assert Activity.refusal?("workout_log_invalid")
+    assert Activity.refusal?("chore_create_invalid")
+    assert Activity.refusal?("terrain.review.rejected")
+    assert Activity.refusal?("bridge.thing.denied")
+    refute Activity.refusal?("workout_log_failed")
+    refute Activity.refusal?("session_start_failed")
+    refute Activity.refusal?("chore_created")
+    refute Activity.refusal?(nil)
+  end
+
   test "a re-emit counts on the same row and never restamps first_at" do
     Repo.respond([{:ok, %{columns: [], rows: []}}])
     {:ok, _} = Activity.record(event(), repo: Repo)
@@ -116,20 +149,20 @@ defmodule BotArmyIntelligence.ActivityTest do
     Repo.respond([
       {:ok,
        %{
-         columns: ["bot_name", "events", "failures", "categories", "last_at"],
+         columns: ["bot_name", "events", "failures", "refusals", "categories", "last_at"],
          rows: [
-           ["chore", 9, 2, 2, ~N[2026-12-15 03:00:00]],
-           ["fitness", 4, 0, 1, ~N[2026-12-14 18:00:00]]
+           ["chore", 9, 2, 0, 2, ~N[2026-12-15 03:00:00]],
+           ["fitness", 4, 0, 3, 1, ~N[2026-12-14 18:00:00]]
          ]
        }},
       {:ok,
        %{
-         columns: ["bot_name", "events", "first_at", "last_at"],
+         columns: ["bot_name", "events", "refusals", "first_at", "last_at"],
          rows: [
-           ["chore", 40, ~N[2026-11-20 10:00:00], ~N[2026-12-15 03:00:00]],
+           ["chore", 40, 0, ~N[2026-11-20 10:00:00], ~N[2026-12-15 03:00:00]],
            # Recorded once, six weeks ago, and never again: in `known` and not in the
            # window is the sentence "it used to work".
-           ["advocacy", 3, ~N[2026-11-01 10:00:00], ~N[2026-11-01 11:00:00]]
+           ["advocacy", 3, 2, ~N[2026-11-01 10:00:00], ~N[2026-11-01 11:00:00]]
          ]
        }}
     ])
@@ -137,9 +170,14 @@ defmodule BotArmyIntelligence.ActivityTest do
     assert {:ok, report} = Activity.summary(hours: 168, repo: Repo)
 
     assert report["window_hours"] == 168
-    assert report["totals"] == %{"events" => 13, "failures" => 2, "bots" => 2}
+    assert report["totals"] == %{"events" => 13, "failures" => 2, "refusals" => 3, "bots" => 2}
     assert Enum.map(report["bots"], & &1["name"]) == ["chore", "fitness"]
     assert hd(report["bots"])["failures"] == 2
+    # A refusal is not a failure: `fitness` was asked four times and refused three, which
+    # is a fact about the callers and not about fitness's day.
+    assert Enum.at(report["bots"], 1)["refusals"] == 3
+    assert Enum.at(report["bots"], 1)["failures"] == 0
+    assert Enum.at(report["known"], 1)["refusals"] == 2
     assert hd(report["bots"])["last_at"] == "2026-12-15T03:00:00Z"
     assert Enum.map(report["known"], & &1["name"]) == ["chore", "advocacy"]
     # When the record begins. `nil` here is a fact about the listener (it has never stored

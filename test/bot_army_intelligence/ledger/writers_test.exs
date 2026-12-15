@@ -91,10 +91,12 @@ defmodule BotArmyIntelligence.Ledger.WritersTest do
     # without this line failing is a migration nobody decided on. The sixth is
     # `create_outcome_activity` (2026-12-15), the fleet's work rollup — it lives
     # here because the release task runs against this Repo, not because it is a
-    # ledger table.
+    # ledger table — and its `add_refusals` follow-up the same afternoon, which
+    # split a caller's refused request out of the bot's failure count.
     migrations = Path.wildcard("priv/repo/migrations/*.exs")
-    assert length(migrations) == 6
+    assert length(migrations) == 7
     assert Enum.any?(migrations, &String.contains?(&1, "create_outcome_activity"))
+    assert Enum.any?(migrations, &String.contains?(&1, "add_refusals_to_outcome_activity"))
     assert Writers.database() == "ergon_intelligence"
   end
 end
