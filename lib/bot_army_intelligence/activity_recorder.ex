@@ -23,7 +23,6 @@ defmodule BotArmyIntelligence.ActivityRecorder do
   require Logger
 
   alias BotArmyIntelligence.Activity
-  alias BotArmyLibraryCore.NATS.Decoder
   alias BotArmyLibraryRuntime.NATS.Connection
 
   @subject "outcomes.>"
@@ -48,7 +47,8 @@ defmodule BotArmyIntelligence.ActivityRecorder do
 
   @impl true
   def init(_opts) do
-    {:ok, %{conn: nil, sub: nil, subscribed_at: nil, reconnects: 0}, {:continue, :subscribe}}
+    {:ok, %{conn: nil, sub: nil, subscribed_at: nil, reconnects: 0, dropped: 0},
+     {:continue, :subscribe}}
   end
 
   @impl true
@@ -56,7 +56,13 @@ defmodule BotArmyIntelligence.ActivityRecorder do
     reply = %{
       "subscribed" => not is_nil(state.sub),
       "subscribed_at" => state.subscribed_at,
-      "reconnects" => state.reconnects
+      "reconnects" => state.reconnects,
+      # A listener that silently discards what it cannot read is indistinguishable from a
+      # quiet fleet. The first version of this process logged `Undecodable …` to a file
+      # nobody reads and reported `subscribed: true` for an hour while the rollup stayed
+      # empty; this counter is the number the door now publishes so the next one shows up
+      # in the census instead of in a log.
+      "dropped" => state.dropped
     }
 
     {:reply, reply, state}
@@ -97,24 +103,25 @@ defmodule BotArmyIntelligence.ActivityRecorder do
 
   @impl true
   def handle_info({:msg, msg}, state) do
-    case Decoder.decode(msg.body) do
+    case normalize(msg.topic, msg.body) do
       {:ok, event} ->
         case Activity.record(event) do
           {:ok, _day} ->
-            :ok
+            {:noreply, state}
 
           {:error, :unattributable} ->
             Logger.debug("[ActivityRecorder] #{msg.topic} carried no bot/category/metric")
+            {:noreply, mark_dropped(state)}
 
           {:error, reason} ->
             Logger.warning("[ActivityRecorder] Could not record #{msg.topic}: #{inspect(reason)}")
+            {:noreply, mark_dropped(state)}
         end
 
       {:error, reason} ->
         Logger.warning("[ActivityRecorder] Undecodable #{msg.topic}: #{inspect(reason)}")
+        {:noreply, mark_dropped(state)}
     end
-
-    {:noreply, state}
   end
 
   @impl true
@@ -136,6 +143,50 @@ defmodule BotArmyIntelligence.ActivityRecorder do
   def handle_info(_other, state), do: {:noreply, state}
 
   @doc false
+  # `outcomes.*` carries two shapes and this process must read both.
+  #
+  # `Outcomes.emit/5` — the publisher nine bots use — puts a FLAT map on the wire
+  # (`metric_name`, `value`, `bot_name`, `category`, `source`, `recorded_at`) because
+  # `Publisher.publish/2` does not add the schema envelope. `BotArmyLibraryCore.NATS.Decoder`
+  # demands that envelope (`event_id`, `schema_version`, `source_node`, …) and rejected every
+  # outcome event in the fleet: for the first hour of this process's life the log said
+  # `Undecodable outcomes.synapse.decision` while the rollup stayed empty, and nothing read
+  # the log. Bots that do publish through the envelope arrive wrapped, so both are unwrapped
+  # here and the topic supplies whatever the payload omitted.
+  def normalize(topic, body) do
+    case Jason.decode(body) do
+      {:ok, %{} = decoded} ->
+        {:ok, decoded |> unwrap() |> with_topic(topic)}
+
+      {:ok, other} ->
+        {:error, {:not_a_map, other}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp unwrap(%{"payload" => %{} = payload} = event) do
+    Map.merge(payload, Map.take(event, ["bot_name", "category", "source_node"]))
+  end
+
+  defp unwrap(event), do: event
+
+  # `outcomes.<bot>.<category>` is the same information the payload carries, and a bot that
+  # omits `bot_name` is still attributable.
+  defp with_topic(event, topic) do
+    case String.split(topic, ".") do
+      ["outcomes", bot, category | _] ->
+        event
+        |> Map.put_new("bot_name", bot)
+        |> Map.put_new("category", category)
+
+      _ ->
+        event
+    end
+  end
+
+  @doc false
   # Two transitions worth their own functions: `subscribed_at` is stamped once and survives
   # every reconnect (it dates the record, and a listener that restamped it would claim to
   # have been watching only since the last blip), and a disconnect is only visible at all
@@ -149,4 +200,7 @@ defmodule BotArmyIntelligence.ActivityRecorder do
   def mark_disconnected(state) do
     %{state | conn: nil, sub: nil, reconnects: state.reconnects + 1}
   end
+
+  @doc false
+  def mark_dropped(state), do: %{state | dropped: state.dropped + 1}
 end

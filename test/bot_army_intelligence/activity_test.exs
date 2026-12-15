@@ -169,6 +169,81 @@ defmodule BotArmyIntelligence.ActivityTest do
   end
 end
 
+defmodule ActivityRecorderPayloadTest do
+  use ExUnit.Case, async: true
+
+  alias BotArmyIntelligence.ActivityRecorder
+
+  @topic "outcomes.synapse.decision"
+
+  # `Outcomes.emit/5` — the publisher nine bots use — puts this on the wire. The schema
+  # decoder demanded an envelope it does not have, so every outcome event in the fleet was
+  # logged as `Undecodable` and the rollup stayed empty while the recorder reported
+  # `subscribed: true`. The payload shape below is copied from the wire, not invented.
+  defp flat_payload do
+    Jason.encode!(%{
+      "metric_name" => "rule_skipped_cooldown",
+      "value" => 1,
+      "bot_name" => "synapse",
+      "source" => "synapse",
+      "category" => "decision",
+      "trend_pct" => 0,
+      "metadata" => %{"rule" => "gtd_due"},
+      "recorded_at" => "2026-12-15T04:55:00Z"
+    })
+  end
+
+  test "the flat payload Outcomes.emit/5 publishes is readable" do
+    assert {:ok, event} = ActivityRecorder.normalize(@topic, flat_payload())
+    assert event["bot_name"] == "synapse"
+    assert event["category"] == "decision"
+    assert event["metric_name"] == "rule_skipped_cooldown"
+  end
+
+  test "an enveloped event is unwrapped, not rejected" do
+    body =
+      Jason.encode!(%{
+        "event_id" => "e1",
+        "schema_version" => "1.0",
+        "source_node" => "air",
+        "payload" => %{
+          "bot_name" => "chore",
+          "category" => "chores",
+          "metric_name" => "chore_completed"
+        }
+      })
+
+    assert {:ok, event} = ActivityRecorder.normalize("outcomes.chore.chores", body)
+    assert event["bot_name"] == "chore"
+    assert event["metric_name"] == "chore_completed"
+  end
+
+  test "the topic names the bot when the payload forgets to" do
+    body = Jason.encode!(%{"metric_name" => "chore_completed"})
+    assert {:ok, event} = ActivityRecorder.normalize("outcomes.chore.chores", body)
+    assert event["bot_name"] == "chore"
+    assert event["category"] == "chores"
+  end
+
+  test "a payload that contradicts its topic keeps its own word" do
+    body = Jason.encode!(%{"bot_name" => "fitness", "category" => "workouts"})
+    assert {:ok, event} = ActivityRecorder.normalize("outcomes.chore.chores", body)
+    assert event["bot_name"] == "fitness"
+  end
+
+  test "a subject with no outcome prefix borrows nothing" do
+    body = Jason.encode!(%{"metric_name" => "x"})
+    assert {:ok, event} = ActivityRecorder.normalize("some.other.subject", body)
+    refute Map.has_key?(event, "bot_name")
+  end
+
+  test "a body that is not JSON is an error, not an event" do
+    assert {:error, _reason} = ActivityRecorder.normalize(@topic, "not json")
+    assert {:error, _reason} = ActivityRecorder.normalize(@topic, "[1,2]")
+    assert {:error, _reason} = ActivityRecorder.normalize(@topic, ~s("a string"))
+  end
+end
+
 defmodule ActivityRecorderTest do
   use ExUnit.Case, async: true
 
