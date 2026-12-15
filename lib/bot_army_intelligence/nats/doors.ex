@@ -18,6 +18,8 @@ defmodule BotArmyIntelligence.NATS.Doors do
   """
 
   alias BotArmyIntelligence.{
+    Activity,
+    ActivityRecorder,
     Agency,
     CognitiveRedundancy,
     Decision,
@@ -41,6 +43,13 @@ defmodule BotArmyIntelligence.NATS.Doors do
   @prefix "bridge.nexus.intelligence."
 
   @doors [
+    %{
+      name: :activity_summary,
+      subject: @prefix <> "activity.summary",
+      description:
+        "What the fleet did: per-bot outcome counts, failures and last-seen over a window",
+      read: true
+    },
     %{
       name: :shadow_plan,
       subject: @prefix <> "shadow.plan",
@@ -281,6 +290,21 @@ defmodule BotArmyIntelligence.NATS.Doors do
   `effects` is a list of `{:publish, subject, payload}` — the same vocabulary
   `Board.answer/3` uses, so the consumer publishes both kinds the same way.
   """
+  def answer(:activity_summary, params, _opts) do
+    case Activity.summary(hours: params["hours"]) do
+      {:ok, report} ->
+        # The listener's own health rides beside the rollup: "no events" and "nobody was
+        # listening" produce identical rows, and only the recorder can tell them apart.
+        {Reply.ok(Map.put(report, "recorder", ActivityRecorder.status())), []}
+
+      {:error, reason} ->
+        {Reply.error(
+           "The activity rollup could not be read: #{inspect(reason)}",
+           :activity_read_failed
+         ), []}
+    end
+  end
+
   def answer(:shadow_plan, params, _opts) do
     case ShadowRouter.plan(params["subject"], manifest: params["manifest"]) do
       {:ok, plan} ->

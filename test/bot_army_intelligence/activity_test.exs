@@ -1,0 +1,170 @@
+defmodule BotArmyIntelligence.ActivityTest.Repo do
+  @moduledoc """
+  A repo that answers from the process dictionary, so these tests stay `async: true`.
+
+  The queries this module runs are the contract (`ON CONFLICT` keeps `first_at`, the window
+  is `last_at >= $1`), so a test asserts on the SQL it sent as well as on the answer it got
+  back. A fake that only counts calls would let the rollup stop being a rollup.
+  """
+
+  def query(sql, params) do
+    calls = Process.get(:activity_calls, [])
+    Process.put(:activity_calls, [{sql, params} | calls])
+
+    case Process.get(:activity_responses, []) do
+      [next | rest] ->
+        Process.put(:activity_responses, rest)
+        next
+
+      [] ->
+        {:ok, %{columns: [], rows: []}}
+    end
+  end
+
+  def calls, do: Enum.reverse(Process.get(:activity_calls, []))
+
+  def respond(responses), do: Process.put(:activity_responses, responses)
+end
+
+defmodule BotArmyIntelligence.ActivityTest do
+  use ExUnit.Case, async: true
+
+  @moduletag :core
+
+  alias BotArmyIntelligence.Activity
+  alias BotArmyIntelligence.ActivityTest.Repo
+
+  @at "2026-12-15T04:10:00Z"
+
+  defp event(overrides \\ %{}) do
+    Map.merge(
+      %{
+        "bot_name" => "chore",
+        "category" => "task",
+        "metric_name" => "chore_completed",
+        "value" => 1,
+        "recorded_at" => @at
+      },
+      overrides
+    )
+  end
+
+  test "one event writes one row for its bot, category, metric and day" do
+    Repo.respond([{:ok, %{columns: ["id"], rows: [["row-1"]]}}])
+
+    assert {:ok, ~D[2026-12-15]} = Activity.record(event(), repo: Repo)
+
+    assert [{sql, params}] = Repo.calls()
+    assert sql =~ "INSERT INTO outcome_activity"
+    assert sql =~ "ON CONFLICT (bot_name, category, metric_name, day)"
+    assert Enum.slice(params, 0, 4) == ["chore", "task", "chore_completed", ~D[2026-12-15]]
+    # A success is not a failure: the failure column is the one that separates "acted" from
+    # "acted and everything it did failed".
+    assert Enum.at(params, 4) == 0
+  end
+
+  test "a zero or false value is a failed outcome, anything else is not" do
+    for {value, expected} <- [{0, 1}, {false, 1}, {1, 0}, {0.5, 0}, {nil, 0}] do
+      Repo.respond([{:ok, %{columns: [], rows: []}}])
+      {:ok, _} = Activity.record(event(%{"value" => value}), repo: Repo)
+      {_sql, params} = List.last(Repo.calls())
+      assert Enum.at(params, 4) == expected, "value #{inspect(value)} counted wrong"
+    end
+  end
+
+  test "a re-emit counts on the same row and never restamps first_at" do
+    Repo.respond([{:ok, %{columns: [], rows: []}}])
+    {:ok, _} = Activity.record(event(), repo: Repo)
+
+    [{sql, _params}] = Repo.calls()
+
+    # The update half of the upsert. `events + 1` is the count; `first_at` must appear only
+    # in the insert, because a counter that rewrites its own beginning cannot be read as a
+    # window (the same rule the blackboard learned about `created_at`).
+    update = sql |> String.split("DO UPDATE SET") |> List.last()
+
+    assert update =~ "events = outcome_activity.events + 1"
+    assert update =~ "failures = outcome_activity.failures + EXCLUDED.failures"
+    assert update =~ "last_at = GREATEST"
+    refute update =~ "first_at"
+  end
+
+  test "an event naming no bot is unattributable and writes nothing" do
+    Repo.respond([])
+
+    assert {:error, :unattributable} =
+             Activity.record(event(%{"bot_name" => nil}), repo: Repo)
+
+    assert {:error, :unattributable} =
+             Activity.record(event(%{"metric_name" => ""}), repo: Repo)
+
+    assert {:error, :unattributable} = Activity.record("not a map", repo: Repo)
+    assert Repo.calls() == []
+  end
+
+  test "an event without a usable timestamp is recorded when it arrived" do
+    Repo.respond([{:ok, %{columns: [], rows: []}}])
+
+    assert {:ok, day} = Activity.record(event(%{"recorded_at" => "not a time"}), repo: Repo)
+    assert day == Date.utc_today()
+
+    [{_sql, params}] = Repo.calls()
+    assert Enum.at(params, 3) == Date.utc_today()
+  end
+
+  test "the window answers what happened, and known answers whether it ever did" do
+    Repo.respond([
+      {:ok,
+       %{
+         columns: ["bot_name", "events", "failures", "categories", "last_at"],
+         rows: [
+           ["chore", 9, 2, 2, ~N[2026-12-15 03:00:00]],
+           ["fitness", 4, 0, 1, ~N[2026-12-14 18:00:00]]
+         ]
+       }},
+      {:ok,
+       %{
+         columns: ["bot_name", "events", "first_at", "last_at"],
+         rows: [
+           ["chore", 40, ~N[2026-11-20 10:00:00], ~N[2026-12-15 03:00:00]],
+           # Recorded once, six weeks ago, and never again: in `known` and not in the
+           # window is the sentence "it used to work".
+           ["advocacy", 3, ~N[2026-11-01 10:00:00], ~N[2026-11-01 11:00:00]]
+         ]
+       }}
+    ])
+
+    assert {:ok, report} = Activity.summary(hours: 168, repo: Repo)
+
+    assert report["window_hours"] == 168
+    assert report["totals"] == %{"events" => 13, "failures" => 2, "bots" => 2}
+    assert Enum.map(report["bots"], & &1["name"]) == ["chore", "fitness"]
+    assert hd(report["bots"])["failures"] == 2
+    assert hd(report["bots"])["last_at"] == "2026-12-15T03:00:00Z"
+    assert Enum.map(report["known"], & &1["name"]) == ["chore", "advocacy"]
+    # When the record begins. `nil` here is a fact about the listener (it has never stored
+    # an outcome), not about the fleet, which is why the census clamps its window to it.
+    assert report["recorder_since"] == "2026-11-01T10:00:00Z"
+
+    [{window_sql, [since]} | _] = Repo.calls()
+    assert window_sql =~ "WHERE last_at >= $1"
+
+    assert since ==
+             DateTime.add(DateTime.utc_now(), -168 * 3600, :second) |> DateTime.truncate(:second)
+  end
+
+  test "a read failure is named, not reported as a fleet that did nothing" do
+    Repo.respond([{:error, :econnrefused}])
+
+    assert {:error, :econnrefused} = Activity.summary(repo: Repo)
+  end
+
+  test "the window defaults to a week and cannot be widened past ninety days" do
+    assert Activity.window_hours(nil) == 168
+    assert Activity.window_hours(2) == 2
+    assert Activity.window_hours(10_000) == 24 * 90
+    assert Activity.window_hours(0) == 168
+    assert Activity.window_hours(-5) == 168
+    assert Activity.window_hours("week") == 168
+  end
+end

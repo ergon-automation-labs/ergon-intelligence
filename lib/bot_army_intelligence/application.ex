@@ -28,6 +28,7 @@ defmodule BotArmyIntelligence.Application do
   use Application
 
   alias BotArmyIntelligence.{
+    ActivityRecorder,
     Analyst,
     Falsifier,
     Gate,
@@ -101,6 +102,9 @@ defmodule BotArmyIntelligence.Application do
       # The gate's clock: recurrence (3 corroborations in a week) promotes a claim to the
       # digest tier, five interrupts. Without this the rule existed and nothing counted.
       {Sieve.Loop, []},
+      # Before the doors, and before anything that emits: the recorder is the fleet's only
+      # memory of `outcomes.*`, and an event published while it is still connecting is gone.
+      {ActivityRecorder, []},
       {BotArmyIntelligence.SessionSubscription, []},
       {BotArmyIntelligence.NATS.Consumer, []},
       {BotArmyIntelligence.Health, []}

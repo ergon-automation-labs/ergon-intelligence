@@ -85,9 +85,16 @@ defmodule BotArmyIntelligence.Ledger.WritersTest do
     # The name appears in three places: this constant, the pillar's
     # `database_name`, and whatever the operator types. The migrations cannot
     # name a database, but the release task runs against the Repo's config — so
-    # the constant and the five migrations must ship together.
+    # the constant and the migrations must ship together.
+    #
+    # The count is a tripwire, not a fact about the ledger: a migration that lands
+    # without this line failing is a migration nobody decided on. The sixth is
+    # `create_outcome_activity` (2026-12-15), the fleet's work rollup — it lives
+    # here because the release task runs against this Repo, not because it is a
+    # ledger table.
     migrations = Path.wildcard("priv/repo/migrations/*.exs")
-    assert length(migrations) == 5
+    assert length(migrations) == 6
+    assert Enum.any?(migrations, &String.contains?(&1, "create_outcome_activity"))
     assert Writers.database() == "ergon_intelligence"
   end
 end
