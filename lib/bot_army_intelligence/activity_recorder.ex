@@ -72,7 +72,7 @@ defmodule BotArmyIntelligence.ActivityRecorder do
               "[ActivityRecorder] Subscribed to #{@subject}; the fleet's work now has a record"
             )
 
-            {:noreply, %{state | conn: conn, sub: sub}}
+            {:noreply, mark_subscribed(state, conn, sub)}
 
           {:error, reason} ->
             Logger.warning(
@@ -124,7 +124,7 @@ defmodule BotArmyIntelligence.ActivityRecorder do
     )
 
     Process.send_after(self(), :resubscribe, @reconnect_delay_ms)
-    {:noreply, %{state | conn: nil, sub: nil}}
+    {:noreply, mark_disconnected(state)}
   end
 
   @impl true
@@ -134,4 +134,19 @@ defmodule BotArmyIntelligence.ActivityRecorder do
 
   # Anything else the connection broadcasts is not this process's business.
   def handle_info(_other, state), do: {:noreply, state}
+
+  @doc false
+  # Two transitions worth their own functions: `subscribed_at` is stamped once and survives
+  # every reconnect (it dates the record, and a listener that restamped it would claim to
+  # have been watching only since the last blip), and a disconnect is only visible at all
+  # because it is counted.
+  def mark_subscribed(state, conn, sub) do
+    now = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    %{state | conn: conn, sub: sub, subscribed_at: state.subscribed_at || now}
+  end
+
+  @doc false
+  def mark_disconnected(state) do
+    %{state | conn: nil, sub: nil, reconnects: state.reconnects + 1}
+  end
 end

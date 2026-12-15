@@ -168,3 +168,62 @@ defmodule BotArmyIntelligence.ActivityTest do
     assert Activity.window_hours("week") == 168
   end
 end
+
+defmodule ActivityRecorderTest do
+  use ExUnit.Case, async: true
+
+  alias BotArmyIntelligence.ActivityRecorder
+
+  # The state transitions, not the subscription: `Connection` is a live GenServer and a unit
+  # test that reached it would be asking the broker what the recorder's state should be.
+  defp fresh, do: %{conn: nil, sub: nil, subscribed_at: nil, reconnects: 0}
+
+  describe "mark_subscribed/3" do
+    test "stamps when the record began" do
+      state = fresh() |> ActivityRecorder.mark_subscribed(:conn, :sub)
+
+      assert state.sub == :sub
+      assert state.conn == :conn
+      assert {:ok, _at, 0} = DateTime.from_iso8601(state.subscribed_at)
+    end
+
+    test "a reconnect keeps the first stamp" do
+      # A restamped `subscribed_at` would claim the listener had only been watching since
+      # the last blip, and the scorecard clamps its window to exactly this instant -- a
+      # reconnect would then read as "the fleet went quiet at 09:41".
+      first = fresh() |> ActivityRecorder.mark_subscribed(:conn, :sub)
+
+      again =
+        first
+        |> ActivityRecorder.mark_disconnected()
+        |> ActivityRecorder.mark_subscribed(:conn, :sub)
+
+      assert again.subscribed_at == first.subscribed_at
+      assert again.reconnects == 1
+    end
+  end
+
+  describe "mark_disconnected/1" do
+    test "clears the subscription and counts the gap" do
+      state =
+        fresh()
+        |> ActivityRecorder.mark_subscribed(:conn, :sub)
+        |> ActivityRecorder.mark_disconnected()
+
+      assert state.sub == nil
+      assert state.conn == nil
+      assert state.reconnects == 1
+    end
+  end
+
+  describe "status/1" do
+    test "a recorder that is not running says so rather than reporting silence" do
+      dead = spawn(fn -> :ok end)
+      ref = Process.monitor(dead)
+      assert_receive {:DOWN, ^ref, :process, ^dead, _}
+
+      assert %{"subscribed" => false, "error" => message} = ActivityRecorder.status(dead)
+      assert message =~ "not running"
+    end
+  end
+end
