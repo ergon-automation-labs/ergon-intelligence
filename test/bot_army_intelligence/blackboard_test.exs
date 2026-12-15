@@ -593,6 +593,47 @@ defmodule BotArmyIntelligence.BlackboardTest do
     assert Enum.map(all, & &1["id"]) == ["t2", "t1"]
   end
 
+  test "a re-post is a rewrite, not a new thought: created_at is kept" do
+    # The Analyst re-posts `insight-<parent>-<evidence_count>` whenever its parent's evidence is
+    # unchanged, and `list_theories/1` sorts by created_at. Stamping the overwrite with `now`
+    # moved a 2026-12-11 insight to `created_at` 2026-12-14T21:15Z, third-newest of 40 fleet
+    # theories — so the Dreamer, which is offered the 15 newest every night, cited the same
+    # insight on every dream. Measured on the live board 2026-12-14.
+    kv = start_kv()
+
+    assert {:ok, first} =
+             Blackboard.post_theory(%{"id" => "t1", "statement" => "old"}, opts(kv))
+
+    assert first["created_at"] == "2026-11-17T16:00:00Z"
+
+    assert {:ok, again} =
+             Blackboard.post_theory(
+               %{"id" => "t1", "statement" => "rewritten"},
+               opts(kv, now: @later2)
+             )
+
+    assert again["statement"] == "rewritten"
+    assert again["created_at"] == "2026-11-17T16:00:00Z"
+
+    assert {:ok, _} =
+             Blackboard.post_theory(
+               %{"id" => "t2", "statement" => "later"},
+               opts(kv, now: @later)
+             )
+
+    assert {:ok, listed} = Blackboard.list_theories(opts(kv))
+    assert Enum.map(listed, & &1["id"]) == ["t2", "t1"]
+
+    # A caller that knows the real age can still say so explicitly.
+    assert {:ok, dated} =
+             Blackboard.post_theory(
+               %{"id" => "t1", "statement" => "old", "created_at" => "2026-11-01T00:00:00Z"},
+               opts(kv, now: @later2)
+             )
+
+    assert dated["created_at"] == "2026-11-01T00:00:00Z"
+  end
+
   test "a supported theory is promoted into a separate snapshot" do
     kv = start_kv()
 

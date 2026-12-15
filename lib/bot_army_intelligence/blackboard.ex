@@ -66,7 +66,8 @@ defmodule BotArmyIntelligence.Blackboard do
          {:ok, topic} <- optional_text(attrs, :topic, 128),
          {:ok, category} <- category(fetch(attrs, :category)),
          {:ok, metadata} <- metadata(fetch(attrs, :metadata)),
-         {:ok, created_at} <- timestamp(attrs, opts) do
+         {:ok, created_at} <- timestamp(attrs, opts),
+         {:ok, created_at} <- first_created_at(id, created_at, attrs, opts) do
       theory = %{
         "schema_version" => @schema_version,
         "id" => id,
@@ -1159,6 +1160,27 @@ defmodule BotArmyIntelligence.Blackboard do
   end
 
   defp stance(_), do: {:error, {:invalid, :stance}}
+
+  # A re-post is a rewrite, not a new thought. `post_theory` is idempotent by id (the Analyst
+  # re-posts its insight whenever its parent's evidence is unchanged, and the category backfill
+  # re-posts rows verbatim), and writing `now` into `created_at` moved a three-day-old insight to
+  # the top of every newest-first list: measured 2026-12-14, `insight-claim-the-job-radar-…-3`
+  # carried `created_at` 2026-12-14T21:15Z on an id dated 2026-12-11, which is how the Dreamer —
+  # offered the 15 newest fleet theories every night — came to cite the same insight every dream.
+  # A caller that knows better can still pass `created_at` explicitly; a store we cannot read is
+  # not a reason to refuse a write, so an unreadable row falls through to the new timestamp.
+  defp first_created_at(id, created_at, attrs, opts) do
+    case fetch(attrs, :created_at) do
+      nil ->
+        case read(theory_key(id), opts) do
+          {:ok, %{"created_at" => stored}} when is_binary(stored) -> {:ok, stored}
+          _ -> {:ok, created_at}
+        end
+
+      _explicit ->
+        {:ok, created_at}
+    end
+  end
 
   defp timestamp(attrs, opts) do
     case fetch(attrs, :created_at) do
