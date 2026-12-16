@@ -172,6 +172,11 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     raise "@requires names subjects this bot does not answer: #{inspect(rows_without_subject)}"
   end
 
+  # How long a door may read before it answers that it could not. The census judges a
+  # door at 12 s, so an answer at 8 s is a slow door the fleet can still see and act on;
+  # saying nothing is the failure this number exists to prevent.
+  @door_deadline_ms 8_000
+
   @subject_kinds Map.new(@all_subjects, fn %{subject: subject, kind: kind} ->
                    {subject, kind}
                  end)
@@ -310,6 +315,41 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     {:noreply, state, {:continue, :connect}}
   end
 
+  # A missing supervisor is as much a reason to answer as a busy one. The consumer must
+  # never be the process that dies because the thing it wanted to borrow was not there.
+  defp start_door(msg, state, build) do
+    Task.Supervisor.start_child(BotArmyIntelligence.TaskSupervisor, fn ->
+      {body, effects} = door_body(msg.topic, build)
+      answer(msg, body, state)
+      Enum.each(effects, fn {:publish, subject, payload} -> publish(state, subject, payload) end)
+    end)
+  rescue
+    error -> {:error, Exception.message(error)}
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
+  # The watchdog for a door that has not answered yet. Killing the task first means a
+  # late reply cannot arrive after the error; if the two do race, the duplicate is
+  # harmless (a request/reply caller takes the first answer and drops the rest).
+  def handle_info({:door_deadline, pid, msg, state}, _state) do
+    if Process.alive?(pid) do
+      Logger.warning("[NATS.Consumer] #{msg.topic} did not answer within #{@door_deadline_ms} ms")
+      _ = Task.Supervisor.terminate_child(BotArmyIntelligence.TaskSupervisor, pid)
+
+      answer(
+        msg,
+        Reply.error(
+          "intelligence door exceeded its #{div(@door_deadline_ms, 1000)} s deadline",
+          :timeout
+        ),
+        state
+      )
+    end
+
+    {:noreply, state}
+  end
+
   # Message routing
   defp route_message(_message, topic) do
     # Route decoded messages to appropriate handlers
@@ -339,31 +379,68 @@ defmodule BotArmyIntelligence.NATS.Consumer do
 
   # One door, one reply body: `Board` builds it, this function publishes it and the
   # fire-and-forget publishes the answer implies (a read receipt, a surprise wake).
+  #
+  # The build runs in a supervised task rather than inline: a door read is a database
+  # read, and this consumer has one mailbox for all 23 of them. Inline, one slow read
+  # became every caller's wait (2026-12-16: two blackboard lists retried after 3.5 s
+  # because a Postgres connect held the mailbox), and a database that did not answer at
+  # all made all of them silent. `run_door/3` bounds both.
   defp handle_board(msg, state) do
     if Board.read?(msg.topic) do
       publish_read_receipt(state, msg.topic)
     end
 
-    {body, effects} =
+    run_door(msg, state, fn ->
       Board.answer(Board.name_for(msg.topic), decode_params(msg.body), conn: state.conn)
-
-    answer(msg, body, state)
-    Enum.each(effects, fn {:publish, subject, payload} -> publish(state, subject, payload) end)
+    end)
   end
 
   # The 23 synchronous intelligence doors. `Doors.answer/3` returns the body and the
-  # publishes it implies, the same shape `Board.answer/3` uses; this function is the only
+  # publishes it implies, the same shape `Board.answer/3` uses; `run_door/3` is the only
   # place that knows how to put either on the wire.
   defp handle_intelligence(msg, state) do
     if Doors.read?(msg.topic) do
       publish_read_receipt(state, msg.topic)
     end
 
-    {body, effects} =
+    run_door(msg, state, fn ->
       Doors.answer(Doors.name_for(msg.topic), decode_params(msg.body), conn: state.conn)
+    end)
+  end
 
-    answer(msg, body, state)
-    Enum.each(effects, fn {:publish, subject, payload} -> publish(state, subject, payload) end)
+  # A door answers, or it says it could not. Every caller gets one of those two inside the
+  # census's judgement window, whichever way the database behaves.
+  #
+  # `start_child` (not `async_nolink`) because the consumer must not wait: the whole point
+  # is that the mailbox is free for the next door while this one reads.
+  defp run_door(msg, state, build) do
+    case start_door(msg, state, build) do
+      {:ok, pid} ->
+        Process.send_after(self(), {:door_deadline, pid, msg, state}, @door_deadline_ms)
+        :ok
+
+      {:error, reason} ->
+        # A full supervisor is a refusal, not a queue: the caller retries.
+        Logger.warning("[NATS.Consumer] #{msg.topic} rejected: #{inspect(reason)}")
+
+        answer(
+          msg,
+          Reply.error("intelligence doors are busy, retry shortly", :unavailable),
+          state
+        )
+    end
+  end
+
+  defp door_body(topic, build) do
+    build.()
+  rescue
+    error ->
+      Logger.error("[NATS.Consumer] #{topic} raised: #{Exception.message(error)}")
+      {Reply.error("door failed: #{Exception.message(error)}", :door_crashed), []}
+  catch
+    kind, reason ->
+      Logger.error("[NATS.Consumer] #{topic} #{kind}: #{inspect(reason)}")
+      {Reply.error("door crashed: #{inspect({kind, reason})}", :door_crashed), []}
   end
 
   # The one door that runs a model. `Falsify.Supervisor` gives it two lanes: judging a
