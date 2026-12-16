@@ -120,6 +120,11 @@ defmodule BotArmyIntelligence.NATS.Consumer do
       type: :request_reply,
       kind: :subscriptions,
       description: "The sessions one subscriber is watching"
+    },
+    %{
+      subject: "operator.read.record",
+      type: :publish,
+      description: "Read receipt for intelligence doors"
     }
   ]
 
