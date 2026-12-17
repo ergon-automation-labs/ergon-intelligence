@@ -182,8 +182,8 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   # saying nothing is the failure this number exists to prevent.
   @door_deadline_ms 8_000
 
-  @subject_kinds Map.new(@all_subjects, fn %{subject: subject, kind: kind} ->
-                   {subject, kind}
+  @subject_kinds Map.new(@all_subjects, fn %{subject: subject} = s ->
+                   {subject, Map.get(s, :kind)}
                  end)
 
   # Fire-and-forget: the fleet already has one read ledger (`operator.read.record`,

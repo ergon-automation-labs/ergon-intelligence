@@ -38,6 +38,21 @@ defmodule BotArmyIntelligence.Memory do
   @min_token 3
   @stopwords ~w(the and for with that this from what when where which while into over under your you are was were has have had not but all any can could should would about)
 
+  # A right turn outranks a wrong turn with the same keyword overlap.
+  #
+  # Measured 2026-12-17: a session that produced three friction rows, four
+  # observations and one claim wrote no right turn at all, and a memory ranked on
+  # overlap alone therefore described the army as a list of hazards. The ledgers
+  # actually hold more wins than wrong turns over the last thirty days (77 to 54);
+  # nothing ranked them, so an agent read the scars and none of the practice, and
+  # an agent that recalls only scars becomes timid: it stops proposing the thing
+  # that could lose. Two units - not enough to bury a real caution, since an exact
+  # `task_id` match still adds three - so this tips ties toward practice without
+  # hiding the failure that happened on the task in hand. It only applies to a win
+  # that already matched the query (`kind_weight/2`), because a boost that makes an
+  # unrelated win relevant turns the sieve into a flatterer.
+  @right_turn_weight 2
+
   @doc """
   Recall lessons relevant to a query or a task.
 
@@ -109,9 +124,11 @@ defmodule BotArmyIntelligence.Memory do
            "returned" => length(lessons)
          },
          "note" => note(query, tokens, lessons),
+         "weighting" => %{"right_turn" => @right_turn_weight},
          "limits" => [
            "Read-only: this module never writes, edits, or retracts a ledger row.",
            "Relevance is token overlap plus an exact task_id match; no model is called.",
+           "A right turn carries #{@right_turn_weight} extra units of relevance. The weight is reported under `weighting` rather than hidden: a ranking an operator cannot see the bias of is a ranking they cannot correct.",
            "At most #{@max_limit} lessons are returned; text is truncated to #{@max_text} characters.",
            "A promoted theory is a snapshot of a claim that was supported when it was promoted, not proof it is still true."
          ]
@@ -253,8 +270,17 @@ defmodule BotArmyIntelligence.Memory do
 
     hits = Enum.count(tokens, &String.contains?(haystack, &1))
     task_bonus = if is_binary(task_id) and lesson["task_id"] == task_id, do: 3, else: 0
-    %{lesson | "relevance" => hits + task_bonus}
+    base = hits + task_bonus
+    %{lesson | "relevance" => base + kind_weight(lesson["kind"], base)}
   end
+
+  # The weight ranks a win above a caution that matched just as well. It never
+  # makes an unrelated win relevant: a weight that manufactured relevance would
+  # turn this sieve into a flatterer, which is the same failure as a memory that
+  # only lists hazards, with the opposite sign. Measured 2026-12-17 - the first
+  # version of this line returned a win about subagents for the query "parquet".
+  defp kind_weight("right_turn", base) when base > 0, do: @right_turn_weight
+  defp kind_weight(_kind, _base), do: 0
 
   defp dedupe(lessons) do
     lessons

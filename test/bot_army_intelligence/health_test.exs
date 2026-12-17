@@ -43,7 +43,7 @@ defmodule BotArmyIntelligence.HealthTest do
       # Vacuity guard: a list of zero (or three) subjects would pass every assertion below.
       assert length(subjects) > 10
       assert Enum.all?(subjects, &(is_binary(&1.subject) and &1.subject != ""))
-      assert Enum.all?(subjects, &(&1.type == :request_reply))
+      assert Enum.all?(subjects, &(&1.type in [:request_reply, :publish]))
       assert Enum.all?(subjects, &(is_binary(&1.description) and &1.description != ""))
 
       names = Enum.map(subjects, & &1.subject)

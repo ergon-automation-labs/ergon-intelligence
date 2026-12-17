@@ -144,6 +144,46 @@ defmodule BotArmyIntelligence.MemoryTest do
       assert second["id"] == "wt-1"
     end
 
+    test "a right turn outranks a wrong turn with the same overlap" do
+      # Both rows match `nats` once. Without the kind weight the tie breaks on
+      # recency and the wrong turn (ts 11-17) wins; with it the practice is
+      # recalled first, which is the point: an agent reading its own memory
+      # should mostly be told what works.
+      assert {:ok, report} =
+               recall("nats",
+                 wrong_turns: [wrong()],
+                 right_turns: [right(%{"entry" => "Prove the NATS port against production"})]
+               )
+
+      assert [first, second] = report["lessons"]
+      assert first["kind"] == "right_turn"
+      assert first["relevance"] == 3
+      assert second["kind"] == "wrong_turn"
+      assert first["relevance"] > second["relevance"]
+    end
+
+    test "the right-turn weight is reported instead of hidden" do
+      assert {:ok, report} = recall("nats", wrong_turns: [], right_turns: [right()])
+
+      assert report["weighting"] == %{"right_turn" => 2}
+      assert Enum.any?(report["limits"], &(&1 =~ "right turn carries 2 extra units"))
+    end
+
+    test "a wrong turn on this exact task still outranks a general win" do
+      # The weight tips ties; it must not bury the caution that belongs to the
+      # task in hand.
+      assert {:ok, report} =
+               recall(%{"query" => "nats", "task_id" => "task-1"},
+                 wrong_turns: [wrong()],
+                 right_turns: [right(%{"entry" => "Prove the NATS port against production"})]
+               )
+
+      assert [first, second] = report["lessons"]
+      assert first["kind"] == "wrong_turn"
+      assert first["task_id"] == "task-1"
+      assert second["kind"] == "right_turn"
+    end
+
     test "a query with no matches says so instead of returning noise" do
       assert {:ok, report} =
                recall("parquet",
