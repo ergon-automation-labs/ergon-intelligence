@@ -11,6 +11,7 @@ defmodule BotArmyIntelligence.NATS.DoorsTest do
   # spelled out rather than derived from `Doors.doors/0`: a door quietly dropped from the
   # module would otherwise take its own assertion with it.
   @expected [
+    "dream.trigger",
     "activity.summary",
     "shadow.plan",
     "shadow.promote",
@@ -52,13 +53,13 @@ defmodule BotArmyIntelligence.NATS.DoorsTest do
     assert Doors.subjects() |> Enum.map(&String.replace(&1, @prefix, "")) |> Enum.sort() ==
              Enum.sort(@expected)
 
-    assert length(@expected) == 33
+    assert length(@expected) == 34
   end
 
   test "names, subjects, and descriptions are unique and complete" do
     doors = Doors.doors()
 
-    assert length(doors) == 33
+    assert length(doors) == 34
     # Vacuity guard: the three assertions below are all "for every door", and an empty
     # list would satisfy them.
     assert length(doors) > 28
