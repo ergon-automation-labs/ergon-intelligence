@@ -31,6 +31,7 @@ defmodule BotArmyIntelligence.HTTPClient do
       end
   """
 
+  @callback get(url :: String.t(), opts :: keyword()) :: {:ok, map()} | {:error, any()}
   @callback post(url :: String.t(), opts :: keyword()) :: {:ok, map()} | {:error, any()}
   @callback post(url :: String.t(), body :: any(), opts :: keyword()) ::
               {:ok, map()} | {:error, any()}
@@ -50,7 +51,7 @@ defmodule BotArmyIntelligence.HTTPClient.Req do
 
   @impl true
   def post(url, body, opts \\ []) do
-    Req.post(url, body, opts)
+    Req.post(url, Keyword.put(opts, :body, body))
   end
 
   def post_with_opts(url, opts) do

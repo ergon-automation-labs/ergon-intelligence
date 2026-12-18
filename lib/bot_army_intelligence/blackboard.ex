@@ -222,13 +222,6 @@ defmodule BotArmyIntelligence.Blackboard do
   defp window_since(_), do: {:error, {:invalid, :since}}
 
   @doc """
-  The theory trimmed, if it must be, to encode within `budget` bytes.
-
-  Keeps the newest evidence rows that fit and says so: `evidence_truncated` is true,
-  `evidence_returned` is how many came back, `evidence_total` how many exist. Counts and
-  standing are not touched. A theory that already fits is returned as it is.
-  """
-  @doc """
   The list trimmed, if it must be, to encode within `budget` bytes, newest first.
 
   A list read is a page, not a dump: measured 2026-12-11, the default `theories.list` reply on
@@ -498,6 +491,8 @@ defmodule BotArmyIntelligence.Blackboard do
   end
 
   defp created_since?(_promotion, _since), do: false
+
+  @default_list_evidence_limit 5
 
   @doc """
   Theories, newest first, each with evidence counts and standing.
@@ -1219,7 +1214,6 @@ defmodule BotArmyIntelligence.Blackboard do
   # page: the newest `@default_list_evidence_limit` rows of each theory, with `evidence_total`
   # naming how many exist, so a short list never reads as a short theory. `evidence_limit`
   # raises or lowers it; `theory.get` is the read that returns a theory whole (within budget).
-  @default_list_evidence_limit 5
 
   defp cap_rows(theories, opts) do
     case Keyword.get(opts, :evidence_limit) do
