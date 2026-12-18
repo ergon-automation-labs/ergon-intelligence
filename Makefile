@@ -3,37 +3,9 @@ MIX ?= /Users/abby/.local/share/mise/shims/mix
 
 .PHONY: setup help deps test credo dialyzer coverage check format clean release publish-release setup-hooks setup-db reset-db logs push-and-publish
 
-help:
-	@echo "Intelligence Bot"
-	@echo ""
-	@echo "Setup commands:"
-	@echo "  make setup           - Set up project (deps.get + install git hooks + setup database)"
-	@echo "  make setup-hooks     - Install git hooks for pre-push validation"
-	@echo "  make setup-db        - Create and migrate test database (required for testing)"
-	@echo "  make reset-db        - Drop and recreate test database (useful for troubleshooting)"
-	@echo ""
-	@echo "Development commands:"
-	@echo "  make test            - Run all tests"
-	@echo "  make credo           - Run linter"
-	@echo "  make dialyzer        - Run static analysis"
-	@echo "  make coverage        - Run tests with coverage"
-	@echo "  make check           - Run all checks (test, credo, dialyzer)"
-	@echo "  make format          - Format Elixir code"
-	@echo "  make clean           - Clean build artifacts"
-	@echo ""
-	@echo "Operations (deployed server logs):"
-	@echo "  make logs            - Tail server log with grc (auto-detected by repo name; make -C .. install-grc)"
-	@echo ""
-	@echo "Release commands:"
-	@echo "  make release         - Build OTP release locally"
-	@echo "  make publish-release - Build, package, and publish to GitHub"
-	@echo ""
-	@echo "Normal workflow:"
-	@echo "  git push             - Fast compile+test validation"
-	@echo "  make push-and-publish - Push then publish release asset"
-	@echo ""
 
-setup: init deps setup-hooks setup-db
+##@ Setup commands
+setup: init deps setup-hooks setup-db ## Set up project (deps.get + install git hooks + setup database)
 	@echo "✓ Setup complete!"
 	@echo ""
 	@echo "Next steps:"
@@ -42,7 +14,7 @@ setup: init deps setup-hooks setup-db
 	@echo "  3. Start developing!"
 	@echo ""
 
-setup-hooks:
+setup-hooks: ## Install git hooks for pre-push validation
 	@git config core.hooksPath git-hooks
 	@echo "✓ Git hooks installed (core.hooksPath = git-hooks)"
 
@@ -52,7 +24,7 @@ setup-hooks:
 # scaffold. Ask lib/ whether there is a repo instead of assuming there is one —
 # bots that keep their state in dets or in another bot's store are the common
 # case here, not the exception.
-setup-db:
+setup-db: ## Create and migrate test database (required for testing)
 	@if ! grep -rqs --include='*.ex' "use Ecto.Repo" lib 2>/dev/null; then \
 		echo "✓ No Ecto repo in lib/ — no test database to create"; \
 	else \
@@ -62,7 +34,7 @@ setup-db:
 		echo "✓ Test database created and migrations applied"; \
 	fi
 
-reset-db:
+reset-db: ## Drop and recreate test database (useful for troubleshooting)
 	@echo "⚠️  Resetting test database (dropping and recreating)..."
 	@MIX_ENV=test $(MIX) ecto.drop || true
 	@MIX_ENV=test $(MIX) ecto.create
@@ -81,29 +53,31 @@ deps:
 _compile-impl:
 	$(MIX) compile
 
-test:
+##@ Development commands
+test: ## Run all tests
 	$(MIX) test
 
-credo:
+credo: ## Run linter
 	$(MIX) credo
 
-dialyzer: deps
+dialyzer: deps ## Run static analysis
 	$(MIX) dialyzer
 
-coverage:
+coverage: ## Run tests with coverage
 	$(MIX) coveralls
 
-check: test credo dialyzer
+check: test credo dialyzer ## Run all checks (test, credo, dialyzer)
 	@echo "All checks passed!"
 
-format:
+format: ## Format Elixir code
 	$(MIX) format
 
-clean:
+clean: ## Clean build artifacts
 	$(MIX) clean
 	rm -rf _build cover
 
-release: check
+##@ Release commands
+release: check ## Build OTP release locally
 	@echo "==============================================="
 	@echo "Building OTP release"
 	@echo "==============================================="
@@ -114,7 +88,7 @@ release: check
 	@echo "Location: _build/prod/rel/bot_army_intelligence/"
 	@echo ""
 
-publish-release: release
+publish-release: release ## Build, package, and publish to GitHub
 	@if ! git rev-parse --git-dir > /dev/null 2>&1; then \
 		echo "❌ Not a git repository"; \
 		exit 1; \
@@ -175,10 +149,12 @@ publish-release: release
 	echo "2. Otherwise: make deploy-bot, or wait for Jenkins polling"; \
 	echo "3. Check status: make jenkins-logs (Jenkins) or watch ops.deploy.* on NATS (deploy_pipeline_bot path)"
 
-push-and-publish:
+##@ Normal workflow
+push-and-publish: ## Push then publish release asset
 	@git push && $(MAKE) publish-release
 
-logs:
+##@ Operations (deployed server logs)
+logs: ## Tail server log with grc (auto-detected by repo name; make -C .. install-grc)
 	@$(SCRIPTS_DIRECTORY)/tail_bot_log.sh
 
 # Deployment targets that delegate to monorepo
@@ -242,3 +218,4 @@ $(warning bot_army_infra not found at $(BOT_ARMY_COMMON_MK) - shared targets una
 else
 include $(BOT_ARMY_COMMON_MK)
 endif
+HELP_TITLE := Intelligence Bot
