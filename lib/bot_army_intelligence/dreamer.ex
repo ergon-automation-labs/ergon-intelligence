@@ -17,7 +17,7 @@ defmodule BotArmyIntelligence.Dreamer do
       {:ok, context} ->
         case synthesize(context) do
           {:ok, synthesis} ->
-            case visualize(Map.get(synthesis, "visual_prompt", "")) do
+            case ComfyClient.render(synthesis["visual_prompt"] || "") do
               {:ok, image_path} ->
                 case publish(synthesis, image_path) do
                   {:ok, _} -> {:ok, synthesis["title"]}
@@ -87,10 +87,6 @@ defmodule BotArmyIntelligence.Dreamer do
       {:error, reason} ->
         {:error, reason}
     end
-  end
-
-  defp visualize(visual_prompt) do
-    ComfyClient.render(visual_prompt)
   end
 
   defp publish(synthesis, image_path) do

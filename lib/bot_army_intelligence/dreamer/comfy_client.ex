@@ -3,7 +3,7 @@ defmodule BotArmyIntelligence.Dreamer.ComfyClient do
   Client for ComfyUI on the mini node.
   """
 
-  @base_url "http://mini:8188"
+  @base_url "http://100.72.132.2:8188"
 
   @doc """
   Renders a prompt and returns the image path.
