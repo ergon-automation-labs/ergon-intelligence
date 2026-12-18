@@ -38,12 +38,12 @@ defmodule BotArmyIntelligence.Dreamer do
   end
 
   defp harvest_context do
-    turns = RightTurns.recent(limit: 20) |> RightTurns.render() || "No recent wins."
+    turns = RightTurns.recent(limit: 20) |> RightTurns.render()
 
     friction =
       Friction.recent(limit: 20)
       |> Enum.map(fn p -> "#{p["friction_class"]}: #{p["reason"]}" end)
-      |> Enum.join("\n") || "No recent friction."
+      |> Enum.join("\n")
 
     {:ok,
      %{
