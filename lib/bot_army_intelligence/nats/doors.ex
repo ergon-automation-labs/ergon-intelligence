@@ -271,7 +271,9 @@ defmodule BotArmyIntelligence.NATS.Doors do
   Built from the same list the fleet registry gets: a door a monitor knocks on and a
   door the registry advertises must not be able to disagree about what is served.
   """
-  def subjects, do: Enum.map(@doors, & &1.subject)
+  def subjects do
+    Enum.map(@doors, & &1.subject)
+  end
 
   @doc "The door a public subject names, or `nil` when it is not one of these."
   def name_for(subject) do

@@ -47,4 +47,13 @@ defmodule BotArmyIntelligence.HTTPClient.Req do
   def get(url, opts \\ []) do
     Req.get(url, opts)
   end
+
+  @impl true
+  def post(url, body, opts \\ []) do
+    Req.post(url, body, opts)
+  end
+
+  def post_with_opts(url, opts) do
+    Req.post(url, opts)
+  end
 end

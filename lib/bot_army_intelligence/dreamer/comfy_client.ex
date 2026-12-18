@@ -63,7 +63,7 @@ defmodule BotArmyIntelligence.Dreamer.ComfyClient do
       "client_id" => "dreamer"
     }
 
-    case BotArmyIntelligence.HTTPClient.Req.post("#{@base_url}/prompt", json: payload) do
+    case BotArmyIntelligence.HTTPClient.Req.post_with_opts("#{@base_url}/prompt", json: payload) do
       {:ok, %{status: 200, body: %{"prompt_id" => id}}} ->
         {:ok, id}
 
