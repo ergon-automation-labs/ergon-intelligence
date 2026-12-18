@@ -31,8 +31,9 @@ defmodule BotArmyIntelligence.HTTPClient do
       end
   """
 
-  @callback get(url :: String.t(), opts :: keyword()) :: {:ok, map()} | {:error, any()}
-  @callback get(url :: String.t()) :: {:ok, map()} | {:error, any()}
+  @callback post(url :: String.t(), opts :: keyword()) :: {:ok, map()} | {:error, any()}
+  @callback post(url :: String.t(), body :: any(), opts :: keyword()) ::
+              {:ok, map()} | {:error, any()}
 end
 
 defmodule BotArmyIntelligence.HTTPClient.Req do

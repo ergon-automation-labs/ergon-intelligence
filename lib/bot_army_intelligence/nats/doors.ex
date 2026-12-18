@@ -44,6 +44,13 @@ defmodule BotArmyIntelligence.NATS.Doors do
 
   @doors [
     %{
+      name: :dream_trigger,
+      subject: @prefix <> "dream.trigger",
+      description:
+        "Trigger the Imagination-Driven Dream system to synthesize a novel architectural shift",
+      read: true
+    },
+    %{
       name: :activity_summary,
       subject: @prefix <> "activity.summary",
       description:
@@ -290,6 +297,16 @@ defmodule BotArmyIntelligence.NATS.Doors do
   `effects` is a list of `{:publish, subject, payload}` — the same vocabulary
   `Board.answer/3` uses, so the consumer publishes both kinds the same way.
   """
+  def answer(:dream_trigger, _params, _opts) do
+    case BotArmyIntelligence.Dreamer.dream() do
+      {:ok, title} ->
+        {Reply.ok(%{"status" => "dreamed", "title" => title}), []}
+
+      {:error, reason} ->
+        {Reply.error("The Dreamer failed: #{inspect(reason)}", :internal), []}
+    end
+  end
+
   def answer(:activity_summary, params, _opts) do
     case Activity.summary(hours: params["hours"]) do
       {:ok, report} ->

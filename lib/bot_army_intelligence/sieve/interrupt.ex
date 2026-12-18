@@ -38,6 +38,7 @@ defmodule BotArmyIntelligence.Sieve.Interrupt do
   alias BotArmyLibraryRuntime.NATS.Publisher
 
   @subject "notification.route.request"
+  @sovereign_signal "intelligence.signals.sovereign"
 
   def subject, do: @subject
 
@@ -148,10 +149,14 @@ defmodule BotArmyIntelligence.Sieve.Interrupt do
 
     case publish.(subject, body(promotion)) do
       {:ok, _} ->
+        # Also signal the Summoner
+        publish(@sovereign_signal, body(promotion))
         record(board, promotion, "sent", subject, nil, opts)
         {:sent, summary(promotion)}
 
       :ok ->
+        # Also signal the Summoner
+        publish(@sovereign_signal, body(promotion))
         record(board, promotion, "sent", subject, nil, opts)
         {:sent, summary(promotion)}
 
