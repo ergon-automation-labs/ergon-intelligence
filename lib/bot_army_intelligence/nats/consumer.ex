@@ -341,27 +341,6 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     {:noreply, state}
   end
 
-  # The watchdog for a door that has not answered yet. Killing the task first means a
-  # late reply cannot arrive after the error; if the two do race, the duplicate is
-  # harmless (a request/reply caller takes the first answer and drops the rest).
-  def handle_info({:door_deadline, pid, msg, state}, _state) do
-    if Process.alive?(pid) do
-      Logger.warning("[NATS.Consumer] #{msg.topic} did not answer within #{@door_deadline_ms} ms")
-      _ = Task.Supervisor.terminate_child(BotArmyIntelligence.TaskSupervisor, pid)
-
-      answer(
-        msg,
-        Reply.error(
-          "intelligence door exceeded its #{div(@door_deadline_ms, 1000)} s deadline",
-          :timeout
-        ),
-        state
-      )
-    end
-
-    {:noreply, state}
-  end
-
   # A missing supervisor is as much a reason to answer as a busy one. The consumer must
   # never be the process that dies because the thing it wanted to borrow was not there.
   defp start_door(msg, state, build) do

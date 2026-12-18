@@ -13,13 +13,27 @@ defmodule BotArmyIntelligence.Dreamer do
   Triggers a dream cycle.
   """
   def dream do
-    with {:ok, context} <- harvest_context(),
-         {:ok, synthesis} <- synthesize(context),
-         {:ok, image_path} <- visualize(synthesis["visual_prompt"]),
-         {:ok, _} <- publish(synthesis, image_path) do
-      {:ok, synthesis["title"]}
-    else
-      {:error, reason} -> {:error, reason}
+    case harvest_context() do
+      {:ok, context} ->
+        case synthesize(context) do
+          {:ok, synthesis} ->
+            case visualize(Map.get(synthesis, "visual_prompt", "")) do
+              {:ok, image_path} ->
+                case publish(synthesis, image_path) do
+                  {:ok, _} -> {:ok, synthesis["title"]}
+                  {:error, reason} -> {:error, reason}
+                end
+
+              {:error, reason} ->
+                {:error, reason}
+            end
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
