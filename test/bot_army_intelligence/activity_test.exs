@@ -187,8 +187,14 @@ defmodule BotArmyIntelligence.ActivityTest do
     [{window_sql, [since]} | _] = Repo.calls()
     assert window_sql =~ "WHERE last_at >= $1"
 
-    assert since ==
-             DateTime.add(DateTime.utc_now(), -168 * 3600, :second) |> DateTime.truncate(:second)
+    # The boundary is read once, inside the call. Comparing the parameter against a *second*
+    # reading of the wall clock fails whenever the two land either side of a second
+    # boundary — one run in sixty, and `make push` aborts on a failing test, so a flake here
+    # is a release that stops for no reason (2026-12-19). Compare the query to the boundary
+    # the call itself reports, and allow the second that truncation can put between them.
+    assert {:ok, since_reported, _offset} = DateTime.from_iso8601(report["since"])
+    assert DateTime.compare(since, since_reported) == :eq
+    assert DateTime.diff(DateTime.utc_now(), since_reported, :second) in (168 * 3600)..(168 * 3600 + 1)
   end
 
   test "a read failure is named, not reported as a fleet that did nothing" do
