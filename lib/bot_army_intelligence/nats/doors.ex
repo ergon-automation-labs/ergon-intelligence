@@ -313,8 +313,8 @@ defmodule BotArmyIntelligence.NATS.Doors do
   """
   def answer(:dream_trigger, _params, _opts) do
     case BotArmyIntelligence.Dreamer.dream() do
-      {:ok, title} ->
-        {Reply.ok(%{"status" => "dreamed", "title" => title}), []}
+      {:ok, outcome} ->
+        {Reply.ok(Map.put(outcome, "status", "dreamed")), []}
 
       {:error, reason} ->
         {Reply.error("The Dreamer failed: #{inspect(reason)}", :internal), []}

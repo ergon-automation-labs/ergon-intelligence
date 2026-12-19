@@ -4,15 +4,15 @@ defmodule BotArmyIntelligence.Dreamer do
   Synthesizes Right-Turns and Friction into novel architectural hypotheses.
 
   The loop is: harvest the ledgers -> one LLM turn -> one ComfyUI render -> one
-  `intelligence.proposals` publish, which `sovereign_proposal` consumes for the
-  WifeCare TUI. Each step names its own failure, because the door that triggers
-  this can only report what `dream/0` tells it.
+  `intelligence.proposals` publish -> one inbox row she can open. The publish is the
+  bus's copy; the row is the delivered one (`ProposalInbox`). Each step names its own
+  failure, because the door that triggers this can only report what `dream/0` tells it.
   """
 
   require Logger
 
   alias BotArmyIntelligence.Domain.{Friction, RightTurns}
-  alias BotArmyIntelligence.Dreamer.ComfyClient
+  alias BotArmyIntelligence.Dreamer.{ComfyClient, ProposalInbox}
   alias BotArmyLibraryRuntime.NATS.Publisher
 
   # mini holds it and air does not, so the node travels with the model name.
@@ -37,9 +37,10 @@ defmodule BotArmyIntelligence.Dreamer do
     with {:ok, context} <- harvest_context(),
          {:ok, synthesis} <- synthesize(context),
          {:ok, image_path} <- ComfyClient.render(synthesis["visual_prompt"] || ""),
-         {:ok, _} <- publish(synthesis, image_path) do
-      Logger.info("Dream cycle completed: #{synthesis["title"]}")
-      {:ok, synthesis["title"]}
+         {:ok, proposal} <- publish(synthesis, image_path) do
+      outcome = deliver(proposal)
+      Logger.info("Dream cycle completed: #{proposal["title"]} (#{inspect(outcome["inbox"])})")
+      {:ok, outcome}
     else
       {:error, reason} ->
         Logger.error("Dream cycle failed: #{inspect(reason)}")
@@ -70,12 +71,13 @@ defmodule BotArmyIntelligence.Dreamer do
 
     Output your response as a JSON object with:
     1. `title`: An evocative title for the dream.
-    2. `priority`: low, normal, high, or urgent.
-    3. `context`: A synthesis of the Right Turns and Friction that led to this idea.
-    4. `proposed_action`: A concrete plan to implement this shift.
-    5. `verification`: How we know the dream is realized.
-    6. `visual_prompt`: A detailed, vivid prompt for a generative AI image (ComfyUI) that captures the *essence* of this architectural shift as a visual metaphor. Use a cyberpunk/blueprint/ethereal aesthetic.
-    7. `tags`: A list of relevant tags.
+    2. `summary`: One sentence, the bottom line for someone who will read nothing else.
+    3. `priority`: low, normal, high, or urgent.
+    4. `context`: A synthesis of the Right Turns and Friction that led to this idea.
+    5. `proposed_action`: A concrete plan to implement this shift.
+    6. `verification`: How we know the dream is realized.
+    7. `visual_prompt`: A detailed, vivid prompt for a generative AI image (ComfyUI) that captures the *essence* of this architectural shift as a visual metaphor. Use a cyberpunk/blueprint/ethereal aesthetic.
+    8. `tags`: A list of relevant tags.
 
     Here is the context:
     Right Turns:
@@ -101,21 +103,60 @@ defmodule BotArmyIntelligence.Dreamer do
     end
   end
 
-  defp publish(synthesis, image_path) do
-    proposal = %{
+  # The documented shape (`docs/architecture/PROPOSAL_SCHEMA.md`) plus the fields the
+  # session prompt on the other side reads. `signal_id` names what started the dream: the
+  # ledgers, not a person and not a clock.
+  defp proposal(synthesis, image_path) do
+    %{
       "proposal_id" => "dream-#{DateTime.utc_now() |> DateTime.to_unix()}",
+      "signal_id" => "dreamer.ledgers",
+      "lane" => "dream",
+      "summary" => synthesis["summary"] || synthesis["title"],
       "title" => synthesis["title"],
       "priority" => synthesis["priority"],
+      "analysis" => synthesis["context"],
       "context" => synthesis["context"],
       "proposed_action" => synthesis["proposed_action"],
       "verification" => synthesis["verification"],
       "tags" => synthesis["tags"],
-      "dream_image" => image_path
+      "dream_image" => image_path,
+      "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601()
     }
+  end
+
+  defp publish(synthesis, image_path) do
+    proposal = proposal(synthesis, image_path)
 
     case Publisher.publish(@proposals_subject, proposal) do
-      {:ok, _subject} -> {:ok, :published}
+      {:ok, _subject} -> {:ok, proposal}
       {:error, reason} -> {:error, {:publish_failed, reason}}
     end
+  end
+
+  @doc """
+  Files `proposal` in the inbox and reports what the door should answer.
+
+  Filing is the second half of delivery, and its failure is reported rather than swallowed:
+  the dream happened, the proposal is on the bus, and nobody will see it. The answer carries
+  `inbox.filed` — a boolean and a reason, not a tuple, because this map is encoded as JSON
+  for the caller. `:file` is injectable so the "it landed" and "it did not" branches can be
+  tested without a broker.
+  """
+  def deliver(proposal, opts \\ []) do
+    file = Keyword.get(opts, :file, &ProposalInbox.file/1)
+
+    inbox =
+      case file.(proposal) do
+        {:ok, message_id} -> %{"filed" => true, "message_id" => message_id, "reason" => nil}
+        {:error, reason} -> %{"filed" => false, "message_id" => nil, "reason" => inspect(reason)}
+      end
+
+    %{
+      "title" => proposal["title"],
+      "summary" => proposal["summary"],
+      "proposal_id" => proposal["proposal_id"],
+      "dream_image" => proposal["dream_image"],
+      "inbox" => inbox
+    }
   end
 end

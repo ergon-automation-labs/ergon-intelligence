@@ -3,7 +3,8 @@ defmodule BotArmyIntelligence.DreamTest do
 
   @moduletag :core
 
-  alias BotArmyIntelligence.Dreamer.ComfyClient
+  alias BotArmyIntelligence.Dreamer
+  alias BotArmyIntelligence.Dreamer.{ComfyClient, ProposalInbox}
   alias BotArmyIntelligence.LLM
 
   # The two shapes a dream reads from another process. Both were read wrong on 2026-12-19,
@@ -94,8 +95,94 @@ defmodule BotArmyIntelligence.DreamTest do
       assert {:error, {:not_json_object, [1, 2]}} = LLM.decode_object("[1,2]")
     end
   end
-  describe "ComfyClient.render/2" do
-    test "the graph it submits is one ComfyUI can run" do
+  describe "ProposalInbox.file/2" do
+    @proposal %{
+      "proposal_id" => "dream-1797696000",
+      "title" => "The Locus Ledger",
+      "summary" => "Memory that cannot be refuted is not memory.",
+      "priority" => "high",
+      "context" => "right turns ... friction ...",
+      "proposed_action" => "add a falsifier field to every claim",
+      "verification" => "a claim without a falsifier is refused",
+      "tags" => ["ledger"],
+      "dream_image" => "/var/lib/bot_army/comfyui/output/dream-1.png"
+    }
+
+    test "the row is openable: her list filters on this category, and the id is the proposal's" do
+      request = fn subject, payload, opts ->
+        send(self(), {:asked, subject, payload, opts})
+        {:ok, %{"ok" => true, "data" => %{"message_id" => "dream-1797696000"}}}
+      end
+
+      assert {:ok, "dream-1797696000"} = ProposalInbox.file(@proposal, request: request)
+      assert_received {:asked, "inbox.message.create", row, opts}
+      assert opts[:timeout_ms] == 8_000
+
+      # `bridge.inbox.list` filters on exactly this, so the category is the contract.
+      assert row["category"] == "sovereign_proposal"
+      # A retried dream must not leave two copies of one proposal in her list.
+      assert row["message_id"] == row["idempotency_key"]
+      assert row["message_id"] == @proposal["proposal_id"]
+      # Whoever executes it reads the proposal from the row, with no second lookup.
+      assert row["payload"] == @proposal
+      assert row["title"] == "The Locus Ledger"
+      # One screen in the order she would want it.
+      assert row["text"] =~ "Memory that cannot be refuted"
+      assert row["text"] =~ "Proposed action: add a falsifier"
+      assert row["text"] =~ "Verification: a claim without a falsifier"
+    end
+
+    test "a refusal by the inbox is named, and so is a broker that does not answer" do
+      refused = fn _, _, _ -> {:ok, %{"ok" => false, "error" => "validation_error"}} end
+      assert {:error, {:inbox_refused, "validation_error"}} =
+               ProposalInbox.file(@proposal, request: refused)
+
+      unreachable = fn _, _, _ -> {:error, :econnrefused} end
+      assert {:error, {:inbox_unreachable, :econnrefused}} =
+               ProposalInbox.file(@proposal, request: unreachable)
+
+      surprising = fn _, _, _ -> {:ok, %{"status" => "queued"}} end
+
+      assert {:error, {:unexpected_inbox_reply, %{"status" => "queued"}}} =
+               ProposalInbox.file(@proposal, request: surprising)
+    end
+  end
+
+  describe "Dreamer.deliver/2" do
+    @delivered %{
+      "proposal_id" => "dream-1797696000",
+      "title" => "The Locus Ledger",
+      "summary" => "Memory that cannot be refuted is not memory.",
+      "dream_image" => "/var/lib/bot_army/comfyui/output/dream-1.png"
+    }
+
+    test "a filed dream answers with the id of the row she will open" do
+      outcome = Dreamer.deliver(@delivered, file: fn _ -> {:ok, "dream-1797696000"} end)
+
+      assert outcome["proposal_id"] == "dream-1797696000"
+      assert outcome["inbox"] == %{
+               "filed" => true,
+               "message_id" => "dream-1797696000",
+               "reason" => nil
+             }
+
+      # The answer is encoded as JSON for the caller, so every value must survive Jason.
+      assert {:ok, _json} = Jason.encode(outcome)
+    end
+
+    # The dream is not lost when the inbox is: it goes back to the bus and the door says so.
+    # A silent `{:ok, ...}` here would report a delivery that did not happen.
+    test "a dream whose filing failed is still a dream, and the answer says it is unfiled" do
+      outcome = Dreamer.deliver(@delivered, file: fn _ -> {:error, {:inbox_unreachable, :timeout}} end)
+
+      assert outcome["title"] == "The Locus Ledger"
+      assert %{"filed" => false, "message_id" => nil, "reason" => reason} = outcome["inbox"]
+      assert reason =~ "inbox_unreachable"
+      assert {:ok, _json} = Jason.encode(outcome)
+    end
+  end
+
+  describe "ComfyClient.render/2" do    test "the graph it submits is one ComfyUI can run" do
       test_pid = self()
 
       http = %{
