@@ -110,12 +110,18 @@ defmodule BotArmyIntelligence.Dreamer.ComfyClient do
   # because the not-ready branch did not sleep either, all thirty attempts were spent in
   # milliseconds and the dream reported `:timeout` for an image that was already on disk
   # (2026-12-19: `dream-2026121907_00001_.png` in mini's history).
-  @poll_attempts 30
+  # Measured at ~70 s for the SDXL graph on mini against a warm checkpoint, and the dream
+  # runs while the rest of the fleet is asking mini for model turns, so three minutes is
+  # the budget rather than the fastest render anyone has seen. Running out says so by name:
+  # `:timeout` alone could not be told apart from the llm request timing out (2026-12-19).
+  @poll_attempts 90
   @poll_interval_ms 2_000
 
   defp poll_for_result(http, prompt_id), do: poll_for_result(http, prompt_id, @poll_attempts)
 
-  defp poll_for_result(_http, _prompt_id, 0), do: {:error, :timeout}
+  defp poll_for_result(_http, _prompt_id, 0) do
+    {:error, {:comfyui_timeout, @poll_attempts * @poll_interval_ms}}
+  end
 
   defp poll_for_result(http, prompt_id, attempts) do
     case rendered_image(http, prompt_id) do
