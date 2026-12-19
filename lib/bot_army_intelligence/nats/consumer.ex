@@ -182,9 +182,15 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   # saying nothing is the failure this number exists to prevent.
   @door_deadline_ms 8_000
 
-  @subject_kinds Map.new(@all_subjects, fn %{subject: subject} = s ->
-                   {subject, Map.get(s, :kind)}
-                 end)
+  # Subject -> kind, for the rows that are *doors*. A row with `type: :publish` has no
+  # kind: this bot subscribes to `operator.read.record` in order to write receipts to
+  # it, not to answer it. Built from rows that carry a kind — a `nil` in this map meant
+  # a read receipt fell into `handle_ledger(msg, nil, state)`, which has no clause for
+  # `nil`, so every receipt restarted the consumer and every door went silent with it
+  # until the resubscribe completed (2026-12-19, every ~30 s).
+  @subject_kinds for %{subject: subject, kind: kind} <- @all_subjects,
+                     into: %{},
+                     do: {subject, kind}
 
   # Fire-and-forget: the fleet already has one read ledger (`operator.read.record`,
   # handled by the bridge's OperatorReadResponder). A bot that owns a subject the

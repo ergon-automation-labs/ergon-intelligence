@@ -2,24 +2,41 @@ defmodule BotArmyIntelligence.Dreamer do
   @moduledoc """
   The Imagination-Driven Dream System.
   Synthesizes Right-Turns and Friction into novel architectural hypotheses.
+
+  The loop is: harvest the ledgers -> one LLM turn -> one ComfyUI render -> one
+  `intelligence.proposals` publish, which `sovereign_proposal` consumes for the
+  WifeCare TUI. Each step names its own failure, because the door that triggers
+  this can only report what `dream/0` tells it.
   """
 
-  alias BotArmyIntelligence.Domain.{RightTurns, Friction}
-  alias BotArmyIntelligence.Dreamer.ComfyClient
+  require Logger
 
+  alias BotArmyIntelligence.Domain.{Friction, RightTurns}
+  alias BotArmyIntelligence.Dreamer.ComfyClient
+  alias BotArmyLibraryRuntime.NATS.Publisher
+
+  # mini holds it and air does not, so the node travels with the model name.
   @model "qwen4:35b-a3b-q4_K_M"
+  @model_node "mini"
+
+  @proposals_subject "intelligence.proposals"
 
   @doc """
   Triggers a dream cycle.
   """
   def dream do
+    Logger.info("Dream cycle started")
+
     with {:ok, context} <- harvest_context(),
          {:ok, synthesis} <- synthesize(context),
          {:ok, image_path} <- ComfyClient.render(synthesis["visual_prompt"] || ""),
          {:ok, _} <- publish(synthesis, image_path) do
+      Logger.info("Dream cycle completed: #{synthesis["title"]}")
       {:ok, synthesis["title"]}
     else
-      {:error, reason} -> {:error, reason}
+      {:error, reason} ->
+        Logger.error("Dream cycle failed: #{inspect(reason)}")
+        {:error, reason}
     end
   end
 
@@ -62,16 +79,19 @@ defmodule BotArmyIntelligence.Dreamer do
     #{context["friction_points"]}
     """
 
-    # We use the NATS LLM request for local qwen4 on mini
-    case request_llm(prompt) do
-      {:ok, body} ->
-        case Jason.decode(body) do
-          {:ok, map} -> {:ok, map}
-          _ -> {:error, "LLM did not return valid JSON"}
-        end
+    with {:ok, body} <-
+           BotArmyIntelligence.LLM.request_chat(@model, prompt, ollama_node: @model_node),
+         {:ok, map} when is_map(map) <- Jason.decode(body) do
+      {:ok, map}
+    else
+      {:error, %Jason.DecodeError{} = error} ->
+        {:error, {:synthesis_not_json, Exception.message(error)}}
 
       {:error, reason} ->
         {:error, reason}
+
+      {:ok, _not_a_map} ->
+        {:error, :synthesis_not_an_object}
     end
   end
 
@@ -87,23 +107,9 @@ defmodule BotArmyIntelligence.Dreamer do
       "dream_image" => image_path
     }
 
-    # Publish to intelligence.proposals
-    # Using the existing BotArmyIntelligence.NATS.Publisher if available, otherwise a raw request.
-    # For now, we'll use a shell-out or a simple NATS call.
-    # Since we are inside a bot, we should use the bot's NATS connection.
-    case BotArmyIntelligence.NATS.Publisher.publish(
-           "intelligence.proposals",
-           Jason.encode!(proposal)
-         ) do
-      {:ok, _} -> {:ok, :published}
-      {:error, reason} -> {:error, reason}
+    case Publisher.publish(@proposals_subject, proposal) do
+      {:ok, _subject} -> {:ok, :published}
+      {:error, reason} -> {:error, {:publish_failed, reason}}
     end
-  end
-
-  defp request_llm(prompt) do
-    # This is a placeholder for the actual NATS request to the LLM bot.
-    # We'll use the bridge.chat.request or similar.
-    # For the implementation, I'll assume there's a helper.
-    BotArmyIntelligence.LLM.request_chat(@model, prompt)
   end
 end
