@@ -7,6 +7,11 @@ defmodule BotArmyIntelligence.Dreamer.ComfyClient do
 
   @base_url "http://100.72.132.2:8188"
 
+  # The one checkpoint installed on mini, and the negative prompt its successful renders
+  # used. Both are facts about the box, not taste; keep them where a reader can see them.
+  @checkpoint "sd_xl_base_1.0.safetensors"
+  @negative_prompt "blurry, low quality, watermark, text, deformed"
+
   @doc """
   Renders a prompt and returns the image path.
 
@@ -29,47 +34,15 @@ defmodule BotArmyIntelligence.Dreamer.ComfyClient do
     }
   end
 
+  # The graph mini actually runs, node ids and links included. It is copied from the
+  # history of a successful render (`/history/<id>` keeps the submitted graph), because a
+  # hand-written guess is not a workflow: the previous one named
+  # `sdxl_base.safetensors` — the installed file is `sd_xl_base_1.0.safetensors` — wired
+  # KSampler to a CLIP encode instead of the empty latent, and left SaveImage without
+  # `images`, so ComfyUI answered 400 `Required input is missing: images` after the dream
+  # had already paid for its model turn (2026-12-19).
   defp post_prompt(http, prompt) do
-    # Simplified ComfyUI prompt payload.
-    # Real ComfyUI requires a graph; we assume a default 'text-to-image' graph exists.
-    payload = %{
-      "prompt" => %{
-        "3" => %{"class_type" => "CLIPTextEncode", "inputs" => %{"text" => prompt}},
-        "6" => %{
-          "class_type" => "KSampler",
-          "inputs" => %{
-            "seed" => :rand,
-            "steps" => 20,
-            "cfg" => 8.0,
-            "sampler_name" => "euler",
-            "scheduler" => "normal",
-            "denoise" => 1.0,
-            "model" => ["4", 0],
-            "positive" => ["3", 0],
-            "negative" => ["5", 0],
-            "latent_image" => ["7", 0]
-          }
-        },
-        "4" => %{
-          "class_type" => "CheckpointLoaderSimple",
-          "inputs" => %{"ckpt_name" => "sdxl_base.safetensors"}
-        },
-        "5" => %{
-          "class_type" => "CLIPTextEncode",
-          "inputs" => %{"text" => "blur, low quality, distorted"}
-        },
-        "7" => %{
-          "class_type" => "EmptyLatentImage",
-          "inputs" => %{"width" => 1024, "height" => 1024, "batch_size" => 1}
-        },
-        "8" => %{
-          "class_type" => "VAEDecode",
-          "inputs" => %{"samples" => ["6", 0], "vae" => ["4", 2]}
-        },
-        "9" => %{"class_type" => "SaveImage", "inputs" => %{"filename_prefix" => "dream"}}
-      },
-      "client_id" => "dreamer"
-    }
+    payload = %{"prompt" => workflow(prompt), "client_id" => "dreamer"}
 
     case http.post.("#{@base_url}/prompt", json: payload) do
       {:ok, %{status: 200, body: %{"prompt_id" => id}}} ->
@@ -81,6 +54,53 @@ defmodule BotArmyIntelligence.Dreamer.ComfyClient do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  defp workflow(prompt) do
+    %{
+      "3" => %{
+        "class_type" => "KSampler",
+        "inputs" => %{
+          "cfg" => 7.5,
+          "denoise" => 1.0,
+          "latent_image" => ["5", 0],
+          "model" => ["4", 0],
+          "negative" => ["7", 0],
+          "positive" => ["6", 0],
+          "sampler_name" => "dpmpp_2m",
+          "scheduler" => "karras",
+          "seed" => :rand.uniform(2_147_483_647),
+          "steps" => 28
+        }
+      },
+      "4" => %{
+        "class_type" => "CheckpointLoaderSimple",
+        "inputs" => %{"ckpt_name" => @checkpoint}
+      },
+      "5" => %{
+        "class_type" => "EmptyLatentImage",
+        "inputs" => %{"batch_size" => 1, "height" => 1024, "width" => 1024}
+      },
+      "6" => %{
+        "class_type" => "CLIPTextEncode",
+        "inputs" => %{"clip" => ["4", 1], "text" => prompt}
+      },
+      "7" => %{
+        "class_type" => "CLIPTextEncode",
+        "inputs" => %{"clip" => ["4", 1], "text" => @negative_prompt}
+      },
+      "8" => %{
+        "class_type" => "VAEDecode",
+        "inputs" => %{"samples" => ["3", 0], "vae" => ["4", 2]}
+      },
+      "9" => %{
+        "class_type" => "SaveImage",
+        "inputs" => %{
+          "filename_prefix" => "dream-#{Calendar.strftime(DateTime.utc_now(), "%Y%m%d%H%M")}",
+          "images" => ["8", 0]
+        }
+      }
+    }
   end
 
   # Renders take tens of seconds, so the history is asked once every two seconds.
