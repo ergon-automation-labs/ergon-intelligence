@@ -283,8 +283,10 @@ defmodule BotArmyIntelligence.NATS.Doors do
   # How long a door may take before `NATS.Consumer` answers `:timeout` for it. Absent
   # means the read budget (8 s), which is right for a ledger query and wrong for the one
   # door that runs a model and renders an image: eight seconds killed the dream while it
-  # was still working and told the caller it had timed out (2026-12-19).
-  @deadlines %{dream_trigger: 240_000}
+  # was still working and told the caller it had timed out (2026-12-19). Six minutes is the
+  # measured 147 s model turn plus a render, with room for a slow one: the caller waits, but
+  # the answer it waits for is the real one.
+  @deadlines %{dream_trigger: 360_000}
 
   @doc "How long this door may run before the consumer answers for it."
   def deadline_ms(name), do: Map.get(@deadlines, name)

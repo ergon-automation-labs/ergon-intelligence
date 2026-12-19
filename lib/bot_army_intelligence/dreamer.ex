@@ -21,9 +21,12 @@ defmodule BotArmyIntelligence.Dreamer do
 
   @proposals_subject "intelligence.proposals"
 
-  # A 35B mixture synthesising twenty ledger rows is not a 60 s turn; the door's own
-  # deadline (`Doors.deadline_ms/1`) is 240 s, so this leaves room for the render behind it.
-  @synthesis_timeout_ms 120_000
+  # A 35B mixture reading twenty right turns and twenty friction points is not a 60 s turn:
+  # measured 147 s on mini for a 10 KB prompt (2026-12-19), which is why the first budget of
+  # 120 s failed a dream that was, in fact, working. The door's own deadline
+  # (`Doors.deadline_ms/1`) is larger than this so that the answer says "the model did not
+  # reply", not "the door timed out".
+  @synthesis_timeout_ms 300_000
 
   @doc """
   Triggers a dream cycle.
