@@ -90,17 +90,14 @@ defmodule BotArmyIntelligence.Dreamer do
              ollama_node: @model_node,
              timeout_ms: @synthesis_timeout_ms
            ),
-         {:ok, map} when is_map(map) <- Jason.decode(body) do
-      {:ok, map}
+         {:ok, synthesis} <- BotArmyIntelligence.LLM.decode_object(body) do
+      {:ok, synthesis}
     else
-      {:error, %Jason.DecodeError{} = error} ->
-        {:error, {:synthesis_not_json, Exception.message(error)}}
-
-      {:error, reason} ->
-        {:error, reason}
-
-      {:ok, _not_a_map} ->
-        {:error, :synthesis_not_an_object}
+      # A model answering prose, or an object that was cut off, is not a dream that
+      # happened. The error carries what came back, because the next reader's question is
+      # "what did it actually say".
+      {:error, {:not_json_object, other}} -> {:error, {:synthesis_not_json, other}}
+      {:error, reason} -> {:error, reason}
     end
   end
 

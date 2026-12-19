@@ -71,6 +71,57 @@ defmodule BotArmyIntelligence.LLM do
   defp put_present(payload, _key, ""), do: payload
   defp put_present(payload, key, value), do: Map.put(payload, key, value)
 
+  @doc """
+  The JSON object the model meant to return.
+
+  A model asked for JSON wraps it in a ``` fence often enough that every caller would
+  otherwise carry the same strip, and the ollama wire path does not always honour
+  `response_format: json_object`: asked for a bare object, `qwen4` returned
+  ```` ```json\n{...}``` ````, and `Jason.decode/1` answered `unexpected byte at position
+  0: 0x60` — a parse error that reads like the model wrote nothing (2026-12-19).
+
+  Reads a fenced block, a bare object, or an object with prose around it, and answers
+  `{:error, {:not_json_object, text}}` when there is none, so the caller can quote what
+  it actually got instead of guessing.
+  """
+  @spec decode_object(String.t() | map()) :: {:ok, map()} | {:error, term()}
+  def decode_object(%{} = object), do: {:ok, object}
+
+  def decode_object(text) when is_binary(text) do
+    trimmed = text |> strip_fence() |> String.trim()
+
+    case Jason.decode(trimmed) do
+      {:ok, %{} = object} -> {:ok, object}
+      {:ok, other} -> {:error, {:not_json_object, other}}
+      {:error, _reason} -> decode_first_object(trimmed, text)
+    end
+  end
+
+  def decode_object(other), do: {:error, {:not_json_object, other}}
+
+  # The fence, when it is there and it is at the edges. A fence in the middle of prose is
+  # handled by `decode_first_object/2` below; this only removes the wrapper.
+  defp strip_fence(text) do
+    case Regex.run(~r/^\s*```[a-zA-Z]*\s*\n(.*?)\n?\s*```\s*$/s, text) do
+      [_, inner] -> inner
+      _ -> text
+    end
+  end
+
+  defp decode_first_object(trimmed, original) do
+    with {first, 1} <- :binary.match(trimmed, "{"),
+         {last, 1} <- :binary.match(trimmed, "}", scope: {first, byte_size(trimmed) - first}) do
+      candidate = binary_part(trimmed, first, last - first + 1)
+
+      case Jason.decode(candidate) do
+        {:ok, %{} = object} -> {:ok, object}
+        _ -> {:error, {:not_json_object, original}}
+      end
+    else
+      _ -> {:error, {:not_json_object, original}}
+    end
+  end
+
   defp answer(text) when is_binary(text), do: {:ok, text}
   defp answer(%{"content" => content} = _body) when is_binary(content), do: {:ok, content}
   defp answer(%{"ok" => false, "error" => error}), do: {:error, error}

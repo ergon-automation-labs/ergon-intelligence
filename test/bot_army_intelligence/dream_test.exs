@@ -68,6 +68,33 @@ defmodule BotArmyIntelligence.DreamTest do
     end
   end
 
+  describe "LLM.decode_object/1" do
+    test "a fenced object is read, which is what qwen4 actually answers" do
+      fenced = "```json\n{\"title\": \"a dream\", \"tags\": [\"x\"]}\n```"
+
+      assert {:ok, %{"title" => "a dream"}} = LLM.decode_object(fenced)
+    end
+
+    test "an object with prose around it is read" do
+      assert {:ok, %{"title" => "t"}} =
+               LLM.decode_object("Here is the dream you asked for:\n{\"title\": \"t\"}\nEnjoy.")
+    end
+
+    test "a bare object and an already-decoded map both pass through" do
+      assert {:ok, %{"a" => 1}} = LLM.decode_object(~s({"a":1}))
+      assert {:ok, %{"a" => 1}} = LLM.decode_object(%{"a" => 1})
+    end
+
+    test "prose with no object is named, not turned into an empty dream" do
+      assert {:error, {:not_json_object, "I cannot help with that."}} =
+               LLM.decode_object("I cannot help with that.")
+    end
+
+    test "a JSON array is not an object" do
+      assert {:error, {:not_json_object, [1, 2]}} = LLM.decode_object("[1,2]")
+    end
+  end
+
   describe "ComfyClient.render/2" do
     test "finds the image in a node-keyed outputs map" do
       http = %{
