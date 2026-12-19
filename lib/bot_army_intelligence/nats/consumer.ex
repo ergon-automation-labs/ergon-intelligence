@@ -149,7 +149,8 @@ defmodule BotArmyIntelligence.NATS.Consumer do
                              type: :request_reply,
                              kind:
                                if(door.name == :board_falsify, do: :falsify, else: :intelligence),
-                             description: door.description
+                             description: door.description,
+                             deadline_ms: Doors.deadline_ms(door.name)
                            }
                          end)
 
@@ -179,8 +180,16 @@ defmodule BotArmyIntelligence.NATS.Consumer do
 
   # How long a door may read before it answers that it could not. The census judges a
   # door at 12 s, so an answer at 8 s is a slow door the fleet can still see and act on;
-  # saying nothing is the failure this number exists to prevent.
+  # saying nothing is the failure this number exists to prevent. A door that is not a
+  # read declares its own number (`Doors.deadline_ms/1`): the dream runs one model turn
+  # and one image render, and this deadline used to kill it mid-flight and tell the
+  # caller the dream had timed out while it was still rendering.
   @door_deadline_ms 8_000
+
+  # Subject -> how long that door may take. Rows without a `:deadline_ms` are reads.
+  @door_deadlines Map.new(@all_subjects, fn row ->
+                    {row.subject, Map.get(row, :deadline_ms) || @door_deadline_ms}
+                  end)
 
   # Subject -> kind, for the rows that are *doors*. A row with `type: :publish` has no
   # kind: this bot subscribes to `operator.read.record` in order to write receipts to
@@ -331,13 +340,14 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   # harmless (a request/reply caller takes the first answer and drops the rest).
   def handle_info({:door_deadline, pid, msg, state}, _state) do
     if Process.alive?(pid) do
-      Logger.warning("[NATS.Consumer] #{msg.topic} did not answer within #{@door_deadline_ms} ms")
+      deadline_ms = deadline_for(msg.topic)
+      Logger.warning("[NATS.Consumer] #{msg.topic} did not answer within #{deadline_ms} ms")
       _ = Task.Supervisor.terminate_child(BotArmyIntelligence.TaskSupervisor, pid)
 
       answer(
         msg,
         Reply.error(
-          "intelligence door exceeded its #{div(@door_deadline_ms, 1000)} s deadline",
+          "intelligence door exceeded its #{div(deadline_ms, 1000)} s deadline",
           :timeout
         ),
         state
@@ -419,6 +429,11 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     end)
   end
 
+  # The board rows are reads; a door that names its own deadline is declared in
+  # `Doors`. An unknown subject is a read by default: a deadline that is too short
+  # gets an answer to the caller, and one that is too long is the status quo.
+  defp deadline_for(topic), do: Map.get(@door_deadlines, topic) || @door_deadline_ms
+
   # A door answers, or it says it could not. Every caller gets one of those two inside the
   # census's judgement window, whichever way the database behaves.
   #
@@ -427,7 +442,7 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   defp run_door(msg, state, build) do
     case start_door(msg, state, build) do
       {:ok, pid} ->
-        Process.send_after(self(), {:door_deadline, pid, msg, state}, @door_deadline_ms)
+        Process.send_after(self(), {:door_deadline, pid, msg, state}, deadline_for(msg.topic))
         :ok
 
       {:error, reason} ->

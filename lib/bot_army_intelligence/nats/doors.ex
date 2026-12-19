@@ -280,6 +280,15 @@ defmodule BotArmyIntelligence.NATS.Doors do
     Enum.find_value(@doors, fn door -> if door.subject == subject, do: door.name end)
   end
 
+  # How long a door may take before `NATS.Consumer` answers `:timeout` for it. Absent
+  # means the read budget (8 s), which is right for a ledger query and wrong for the one
+  # door that runs a model and renders an image: eight seconds killed the dream while it
+  # was still working and told the caller it had timed out (2026-12-19).
+  @deadlines %{dream_trigger: 240_000}
+
+  @doc "How long this door may run before the consumer answers for it."
+  def deadline_ms(name), do: Map.get(@deadlines, name)
+
   @doc "Whether answering this subject should publish a read receipt."
   def read?(subject) do
     Enum.any?(@doors, fn door -> door.subject == subject and door.read end)

@@ -21,6 +21,10 @@ defmodule BotArmyIntelligence.Dreamer do
 
   @proposals_subject "intelligence.proposals"
 
+  # A 35B mixture synthesising twenty ledger rows is not a 60 s turn; the door's own
+  # deadline (`Doors.deadline_ms/1`) is 240 s, so this leaves room for the render behind it.
+  @synthesis_timeout_ms 120_000
+
   @doc """
   Triggers a dream cycle.
   """
@@ -45,8 +49,7 @@ defmodule BotArmyIntelligence.Dreamer do
 
     friction =
       Friction.recent(limit: 20)
-      |> Enum.map(fn p -> "#{p["friction_class"]}: #{p["reason"]}" end)
-      |> Enum.join("\n")
+      |> Enum.map_join("\n", fn p -> "#{p["friction_class"]}: #{p["reason"]}" end)
 
     {:ok,
      %{
@@ -80,7 +83,10 @@ defmodule BotArmyIntelligence.Dreamer do
     """
 
     with {:ok, body} <-
-           BotArmyIntelligence.LLM.request_chat(@model, prompt, ollama_node: @model_node),
+           BotArmyIntelligence.LLM.request_chat(@model, prompt,
+             ollama_node: @model_node,
+             timeout_ms: @synthesis_timeout_ms
+           ),
          {:ok, map} when is_map(map) <- Jason.decode(body) do
       {:ok, map}
     else

@@ -33,10 +33,14 @@ defmodule BotArmyIntelligence.LLM do
   `opts`:
     * `:ollama_node` - the node that holds the model, when it is not the default one
     * `:timeout_ms`  - how long to wait for the gateway (default #{@default_timeout_ms})
+    * `:request`     - the transport, `fn subject, payload, opts -> ... end`
+      (default `&BotArmyLibraryRuntime.NATS.Publisher.request/3`)
   """
   @spec request_chat(String.t(), String.t(), keyword()) ::
           {:ok, String.t()} | {:error, term()}
   def request_chat(model, prompt, opts \\ []) do
+    request = Keyword.get(opts, :request, &Publisher.request/3)
+
     payload =
       %{
         "model" => model,
@@ -45,7 +49,7 @@ defmodule BotArmyIntelligence.LLM do
       }
       |> put_present("ollama_node", Keyword.get(opts, :ollama_node))
 
-    case Publisher.request("llm.request.chat", payload,
+    case request.("llm.request.chat", payload,
            timeout_ms: Keyword.get(opts, :timeout_ms, @default_timeout_ms)
          ) do
       # A degraded answer is a sentence written by the fallback, not by the model.
