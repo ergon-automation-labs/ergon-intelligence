@@ -281,13 +281,14 @@ defmodule BotArmyIntelligence.NATS.Doors do
   end
 
   # How long a door may take before `NATS.Consumer` answers `:timeout` for it. Absent
-  # means the read budget (8 s), which is right for a ledger query and wrong for the one
-  # door that runs a model and renders an image: eight seconds killed the dream while it
-  # was still working and told the caller it had timed out (2026-12-19). Ten minutes is a
-  # 300 s model turn plus a 180 s render plus the slack a busy fleet needs: the caller waits,
-  # but the answer it waits for is the real one, and each inner budget names itself so a
-  # timeout that arrives is not ambiguous about which step spent it.
-  @deadlines %{dream_trigger: 600_000}
+  # means the read budget (8 s), which is right for a ledger query and wrong for the door that
+  # runs a model: eight seconds killed the dream while it was still working and told the caller
+  # it had timed out (2026-12-19). Eight minutes is the 300 s model turn, the millisecond
+  # picture request that replaced the inline render, and the slack a busy fleet needs. The
+  # picture used to be rendered inside this door and the deadline was sized for that; the
+  # picture is queued now, so the only wait left is the model's, and each inner budget names
+  # itself so a timeout that arrives is not ambiguous about which step spent it.
+  @deadlines %{dream_trigger: 480_000}
 
   @doc "How long this door may run before the consumer answers for it."
   def deadline_ms(name), do: Map.get(@deadlines, name)

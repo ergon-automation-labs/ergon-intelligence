@@ -3,16 +3,20 @@ defmodule BotArmyIntelligence.Dreamer do
   The Imagination-Driven Dream System.
   Synthesizes Right-Turns and Friction into novel architectural hypotheses.
 
-  The loop is: harvest the ledgers -> one LLM turn -> one ComfyUI render -> one
+  The loop is: harvest the ledgers -> one LLM turn -> one picture queued -> one
   `intelligence.proposals` publish -> one inbox row she can open. The publish is the
   bus's copy; the row is the delivered one (`ProposalInbox`). Each step names its own
   failure, because the door that triggers this can only report what `dream/0` tells it.
+
+  The picture is queued, not drawn: `ImageQueue` asks spots for it and returns in
+  milliseconds, so the proposal is filed whether or not the GPU is busy, and the row says
+  where the picture comes from instead of holding the dream until it exists.
   """
 
   require Logger
 
   alias BotArmyIntelligence.Domain.{Friction, RightTurns}
-  alias BotArmyIntelligence.Dreamer.{ComfyClient, ProposalInbox}
+  alias BotArmyIntelligence.Dreamer.{ImageQueue, ProposalInbox}
   alias BotArmyLibraryRuntime.NATS.Publisher
 
   # mini holds it and air does not, so the node travels with the model name.
@@ -36,8 +40,9 @@ defmodule BotArmyIntelligence.Dreamer do
 
     with {:ok, context} <- harvest_context(),
          {:ok, synthesis} <- synthesize(context),
-         {:ok, image_path} <- ComfyClient.render(synthesis["visual_prompt"] || ""),
-         {:ok, proposal} <- publish(synthesis, image_path) do
+         dream_id = new_dream_id(),
+         render = request_render(dream_id, synthesis, ImageQueue),
+         {:ok, proposal} <- publish(proposal(synthesis, dream_id, render)) do
       outcome = deliver(proposal)
       Logger.info("Dream cycle completed: #{proposal["title"]} (#{inspect(outcome["inbox"])})")
       {:ok, outcome}
@@ -103,12 +108,48 @@ defmodule BotArmyIntelligence.Dreamer do
     end
   end
 
-  # The documented shape (`docs/architecture/PROPOSAL_SCHEMA.md`) plus the fields the
-  # session prompt on the other side reads. `signal_id` names what started the dream: the
-  # ledgers, not a person and not a clock.
-  defp proposal(synthesis, image_path) do
+  defp new_dream_id, do: "dream-#{DateTime.utc_now() |> DateTime.to_unix()}"
+
+  @doc """
+  Asks `queue` for the dream's picture and answers the state the row carries.
+
+  A picture is decoration and the dream is the product, so a refusal is reported in the
+  proposal and never fails the dream: the door says "dreamed" and the row says why there is no
+  picture yet. Three states, because there are three facts — `queued`, `unavailable` (the queue
+  refused or did not answer), and `not_requested` (the model wrote no `visual_prompt`, so there
+  was nothing to draw). `job` is the queue's key, which is the `proposal_id`, so a reader polls
+  `spots.image.status` with the proposal in hand and no lookup table.
+  """
+  def request_render(dream_id, synthesis, queue) do
+    case synthesis["visual_prompt"] do
+      prompt when is_binary(prompt) and prompt != "" ->
+        case queue.request(dream_id, prompt) do
+          {:ok, %{"job_key" => job}} ->
+            %{"job" => job, "state" => "queued", "reason" => nil}
+
+          {:error, reason} ->
+            reason = inspect(reason)
+            Logger.warning("Dream #{dream_id}: no picture queued (#{reason})")
+            %{"job" => nil, "state" => "unavailable", "reason" => reason}
+        end
+
+      _ ->
+        %{
+          "job" => nil,
+          "state" => "not_requested",
+          "reason" => "the model wrote no visual_prompt"
+        }
+    end
+  end
+
+  @doc """
+  The documented shape (`docs/architecture/PROPOSAL_SCHEMA.md`) plus the fields the
+  session prompt on the other side reads. `signal_id` names what started the dream: the
+  ledgers, not a person and not a clock; `dream_image_*` says where the picture is.
+  """
+  def proposal(synthesis, dream_id, render) do
     %{
-      "proposal_id" => "dream-#{DateTime.utc_now() |> DateTime.to_unix()}",
+      "proposal_id" => dream_id,
       "signal_id" => "dreamer.ledgers",
       "lane" => "dream",
       "summary" => synthesis["summary"] || synthesis["title"],
@@ -119,14 +160,15 @@ defmodule BotArmyIntelligence.Dreamer do
       "proposed_action" => synthesis["proposed_action"],
       "verification" => synthesis["verification"],
       "tags" => synthesis["tags"],
-      "dream_image" => image_path,
+      "visual_prompt" => synthesis["visual_prompt"],
+      "dream_image_job" => render["job"],
+      "dream_image_state" => render["state"],
+      "dream_image_reason" => render["reason"],
       "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601()
     }
   end
 
-  defp publish(synthesis, image_path) do
-    proposal = proposal(synthesis, image_path)
-
+  defp publish(proposal) do
     case Publisher.publish(@proposals_subject, proposal) do
       {:ok, _subject} -> {:ok, proposal}
       {:error, reason} -> {:error, {:publish_failed, reason}}
@@ -155,7 +197,8 @@ defmodule BotArmyIntelligence.Dreamer do
       "title" => proposal["title"],
       "summary" => proposal["summary"],
       "proposal_id" => proposal["proposal_id"],
-      "dream_image" => proposal["dream_image"],
+      "dream_image_job" => proposal["dream_image_job"],
+      "dream_image_state" => proposal["dream_image_state"],
       "inbox" => inbox
     }
   end
