@@ -62,7 +62,7 @@ defmodule BotArmyIntelligence.BoardAsk do
     by_id = Map.new(scoped, &{&1["id"], &1})
 
     articles = articles(evidence, by_id)
-    prose = prose(scoped)
+    prose = prose(scoped, Enum.group_by(evidence, & &1["theory_id"]))
 
     rows = Enum.map(articles ++ prose, &with_terms/1)
     weights = weights(rows, words)
@@ -135,12 +135,13 @@ defmodule BotArmyIntelligence.BoardAsk do
     end
   end
 
-  defp prose(theories) do
+  defp prose(theories, evidence) do
     theories
     |> Enum.reject(&stream?/1)
     |> Enum.map(fn theory ->
       reasoning = get_in(theory, ["metadata", "reasoning"])
       statement = to_string(theory["statement"] || "")
+      freshness = Blackboard.freshness(theory, Map.get(evidence, theory["id"], []))
 
       %{
         "kind" =>
@@ -157,6 +158,7 @@ defmodule BotArmyIntelligence.BoardAsk do
         "_at" => theory["created_at"] || "",
         "_text" => statement <> " " <> if(is_binary(reasoning), do: reasoning, else: "")
       }
+      |> Map.merge(freshness)
     end)
   end
 

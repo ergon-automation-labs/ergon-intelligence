@@ -345,4 +345,18 @@ defmodule BotArmyIntelligence.BoardAskTest do
 
     assert Enum.map(answer["hits"], & &1["theory_id"]) == ["t-open"]
   end
+
+  test "ask says when a claim was last tested" do
+    opts =
+      board(
+        [theory("claim-9", "fleet", "Deploys copy the checkout.")],
+        [evidence("claim-9", "e1", "Deploy check", "https://example.com/d", 5)]
+      )
+
+    assert {:ok, answer} = BoardAsk.ask(%{"question" => "deploys checkout"}, opts)
+    hit = Enum.find(answer["hits"], &(&1["kind"] == "claim"))
+
+    assert hit["last_checked_at"] == "2026-12-02T08:00:00Z"
+    assert is_integer(hit["check_age_days"])
+  end
 end

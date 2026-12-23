@@ -185,7 +185,11 @@ defmodule BotArmyIntelligence.Blackboard do
          {:ok, evidence} <- evidence(theory_id, opts),
          {:ok, promotions} <- promotions(theory_id, opts),
          {:ok, ratings} <- ratings_for(theory_id, opts) do
-      {:ok, theory |> decorate(evidence, promotions, ratings) |> apply_window(window)}
+      {:ok,
+       theory
+       |> decorate(evidence, promotions, ratings)
+       |> Map.merge(freshness(theory, evidence, opts))
+       |> apply_window(window)}
     end
   end
 
@@ -533,13 +537,13 @@ defmodule BotArmyIntelligence.Blackboard do
 
       theories =
         theories
-        |> Enum.map(
-          &decorate(
-            &1,
-            Map.get(evidence, &1["id"], []),
-            Map.get(promotions, &1["id"], [])
-          )
-        )
+        |> Enum.map(fn theory ->
+          rows = Map.get(evidence, theory["id"], [])
+
+          theory
+          |> decorate(rows, Map.get(promotions, theory["id"], []))
+          |> Map.merge(freshness(theory, rows, opts))
+        end)
         |> Enum.sort_by(& &1["created_at"])
         |> Enum.reverse()
         |> Enum.take(limit(opts))
@@ -782,6 +786,44 @@ defmodule BotArmyIntelligence.Blackboard do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  @doc """
+  When a claim was last tested against reality, and how old that makes it.
+
+  `last_checked_at` is the newest support or refute row (`observed_at`, else `created_at`),
+  or `nil` when nothing ever tested the claim. A context row says where to look, not whether
+  the sentence holds, so it does not reset the clock. `check_age_days` counts whole days from
+  that check, or from the claim's creation when there is none.
+  """
+  @spec freshness(map(), [map()], keyword()) :: map()
+  def freshness(theory, evidence, opts \\ []) do
+    checked =
+      evidence
+      |> Enum.filter(&(&1["stance"] in ["support", "refute"]))
+      |> Enum.map(&instant(&1["observed_at"] || &1["created_at"]))
+      |> Enum.reject(&is_nil/1)
+      |> Enum.max(DateTime, fn -> nil end)
+
+    %{
+      "last_checked_at" => checked && DateTime.to_iso8601(checked),
+      "check_age_days" =>
+        age_days(checked || instant(theory["created_at"]), Keyword.get(opts, :now))
+    }
+  end
+
+  defp instant(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, at, _offset} -> at
+      {:error, _} -> nil
+    end
+  end
+
+  defp instant(_value), do: nil
+
+  defp age_days(nil, _now), do: nil
+
+  defp age_days(since, now),
+    do: max(DateTime.diff(now || DateTime.utc_now(), since, :day), 0)
 
   defp decorate(theory, evidence, promotions, ratings \\ %{}) do
     Map.merge(theory, %{

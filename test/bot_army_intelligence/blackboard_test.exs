@@ -70,6 +70,71 @@ defmodule BotArmyIntelligence.BlackboardTest do
     assert read["evidence_counts"] == %{"support" => 0, "refute" => 0, "context" => 0}
   end
 
+  describe "last checked" do
+    setup do
+      kv = start_kv()
+
+      assert {:ok, _} =
+               Blackboard.post_theory(%{"id" => "c", "statement" => "a claim"}, opts(kv))
+
+      {:ok, kv: kv}
+    end
+
+    defp row(kv, id, stance, attrs) do
+      attrs = Map.merge(%{"id" => id, "summary" => id, "stance" => stance}, attrs)
+      assert {:ok, _} = Blackboard.post_evidence("c", attrs, opts(kv))
+    end
+
+    defp read_at(kv, extra \\ []) do
+      assert {:ok, read} =
+               Blackboard.get_theory("c", opts(kv, [now: ~U[2026-12-17 16:00:00Z]] ++ extra))
+
+      read
+    end
+
+    test "an untested claim is never checked and ages from creation", %{kv: kv} do
+      assert %{"last_checked_at" => nil, "check_age_days" => 30} = read_at(kv)
+    end
+
+    test "context does not count as a check", %{kv: kv} do
+      row(kv, "x", "context", %{"created_at" => "2026-12-16T16:00:00Z"})
+      assert %{"last_checked_at" => nil, "check_age_days" => 30} = read_at(kv)
+    end
+
+    test "newer context does not reset an older support", %{kv: kv} do
+      row(kv, "s", "support", %{"created_at" => "2026-12-07T16:00:00Z"})
+      row(kv, "x", "context", %{"created_at" => "2026-12-16T16:00:00Z"})
+
+      assert %{"last_checked_at" => "2026-12-07T16:00:00Z", "check_age_days" => 10} =
+               read_at(kv)
+    end
+
+    test "when it was observed beats when it was posted", %{kv: kv} do
+      row(kv, "s", "support", %{
+        "observed_at" => "2026-11-27T16:00:00Z",
+        "created_at" => "2026-12-16T16:00:00Z"
+      })
+
+      assert %{"check_age_days" => 20} = read_at(kv)
+    end
+
+    test "a capped list still sees a check outside the kept rows", %{kv: kv} do
+      row(kv, "r", "refute", %{
+        "observed_at" => "2026-12-12T16:00:00Z",
+        "created_at" => "2026-12-01T16:00:00Z"
+      })
+
+      row(kv, "x", "context", %{"created_at" => "2026-12-16T16:00:00Z"})
+
+      assert {:ok, [listed]} =
+               Blackboard.list_theories(
+                 opts(kv, now: ~U[2026-12-17 16:00:00Z], evidence_limit: 1)
+               )
+
+      assert %{"last_checked_at" => "2026-12-12T16:00:00Z", "check_age_days" => 5} = listed
+    end
+  end
+
   describe "get_theory/2 evidence window" do
     setup do
       kv = start_kv()
