@@ -96,6 +96,19 @@ defmodule BotArmyIntelligence.BlackboardTest do
       assert %{"last_checked_at" => nil, "check_age_days" => 30} = read_at(kv)
     end
 
+    test "weight halves toward the floor and only a check restores it", %{kv: kv} do
+      assert Blackboard.weight_for_age(0) == 1.0
+      assert Blackboard.weight_for_age(30) == 0.75
+      assert_in_delta Blackboard.weight_for_age(90), 0.5625, 0.0001
+      assert_in_delta Blackboard.weight_for_age(3650), 0.5, 0.0001
+
+      row(kv, "x", "context", %{"created_at" => "2026-12-16T16:00:00Z"})
+      assert %{"freshness_weight" => 0.75} = read_at(kv)
+
+      row(kv, "s", "support", %{"created_at" => "2026-12-17T16:00:00Z"})
+      assert %{"freshness_weight" => 1.0} = read_at(kv)
+    end
+
     test "context does not count as a check", %{kv: kv} do
       row(kv, "x", "context", %{"created_at" => "2026-12-16T16:00:00Z"})
       assert %{"last_checked_at" => nil, "check_age_days" => 30} = read_at(kv)

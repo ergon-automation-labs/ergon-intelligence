@@ -129,6 +129,8 @@ defmodule BotArmyIntelligence.BoardAsk do
             "url" => url,
             "score" => score(get_in(row, ["metadata", "score"])),
             "_at" => row["observed_at"] || row["created_at"] || "",
+            "freshness_weight" =>
+              Blackboard.weight_for_stamp(row["observed_at"] || row["created_at"]),
             "_text" => title(row, url)
           }
         ]
@@ -185,7 +187,11 @@ defmodule BotArmyIntelligence.BoardAsk do
     |> Map.put("relevance", length(matched))
     |> Map.put(
       "weight",
-      matched |> Enum.map(&weights[&1]) |> Enum.sum() |> Kernel.*(1.0) |> Float.round(2)
+      matched
+      |> Enum.map(&weights[&1])
+      |> Enum.sum()
+      |> Kernel.*(Map.get(row, "freshness_weight", 1.0))
+      |> Float.round(2)
     )
     |> Map.put("matched", matched)
   end

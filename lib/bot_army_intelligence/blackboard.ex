@@ -794,6 +794,9 @@ defmodule BotArmyIntelligence.Blackboard do
   or `nil` when nothing ever tested the claim. A context row says where to look, not whether
   the sentence holds, so it does not reset the clock. `check_age_days` counts whole days from
   that check, or from the claim's creation when there is none.
+
+  `freshness_weight` is what a ranker multiplies a match by (see `weight_for_age/1`). Only a
+  check moves it: reading or citing a claim does not, or popular claims would stay on top.
   """
   @spec freshness(map(), [map()], keyword()) :: map()
   def freshness(theory, evidence, opts \\ []) do
@@ -804,12 +807,31 @@ defmodule BotArmyIntelligence.Blackboard do
       |> Enum.reject(&is_nil/1)
       |> Enum.max(DateTime, fn -> nil end)
 
+    age = age_days(checked || instant(theory["created_at"]), Keyword.get(opts, :now))
+
     %{
       "last_checked_at" => checked && DateTime.to_iso8601(checked),
-      "check_age_days" =>
-        age_days(checked || instant(theory["created_at"]), Keyword.get(opts, :now))
+      "check_age_days" => age,
+      "freshness_weight" => weight_for_age(age)
     }
   end
+
+  @half_life_days 30
+  @weight_floor 0.5
+
+  @doc """
+  1.0 today, halfway to the floor every #{@half_life_days} days, never under #{@weight_floor},
+  so a strong old match still beats a weak new one. An undated row is not penalised.
+  """
+  @spec weight_for_age(non_neg_integer() | nil) :: float()
+  def weight_for_age(nil), do: 1.0
+
+  def weight_for_age(days),
+    do: @weight_floor + (1 - @weight_floor) * :math.pow(0.5, days / @half_life_days)
+
+  @doc "Weight of a dated thing that is not a claim, from the ISO 8601 stamp it carries."
+  @spec weight_for_stamp(String.t() | nil, DateTime.t() | nil) :: float()
+  def weight_for_stamp(stamp, now \\ nil), do: weight_for_age(age_days(instant(stamp), now))
 
   defp instant(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do

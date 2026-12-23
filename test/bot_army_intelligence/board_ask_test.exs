@@ -359,4 +359,20 @@ defmodule BotArmyIntelligence.BoardAskTest do
     assert hit["last_checked_at"] == "2026-12-02T08:00:00Z"
     assert is_integer(hit["check_age_days"])
   end
+
+  test "an equal match checked recently ranks above one checked long ago" do
+    now = DateTime.utc_now() |> DateTime.to_iso8601()
+
+    opts =
+      board(
+        [
+          theory("claim-old", "fleet", "Widgets drift.", %{"created_at" => "2026-01-01T00:00:00Z"}),
+          theory("claim-new", "fleet", "Widgets drift.", %{"created_at" => now})
+        ],
+        []
+      )
+
+    assert {:ok, answer} = BoardAsk.ask(%{"question" => "widgets drift"}, opts)
+    assert [%{"theory_id" => "claim-new"}, %{"theory_id" => "claim-old"}] = answer["hits"]
+  end
 end
