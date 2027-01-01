@@ -45,7 +45,9 @@ defmodule BotArmyIntelligence.Ledger.RightTurnWriterTest do
 
     assert fields[:who] == "Together"
     assert fields[:source] == "manual"
-    assert String.starts_with?(fields[:ts], "2026-")
+    # A literal year is a test that fails on New Year's Day, which is exactly what it did
+    # on 2027-01-01. What the writer promises is *now*, so assert that.
+    assert String.starts_with?(fields[:ts], Integer.to_string(Date.utc_today().year) <> "-")
   end
 
   test "a long entry is kept whole — that column is text, not varchar(255)" do

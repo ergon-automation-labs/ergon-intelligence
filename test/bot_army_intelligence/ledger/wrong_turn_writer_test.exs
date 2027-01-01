@@ -49,7 +49,9 @@ defmodule BotArmyIntelligence.Ledger.WrongTurnWriterTest do
     # and a move is not the place to change what a row says.
     fields = WrongTurnWriter.build_fields(%{"error_class" => "other", "reason" => "r"})
 
-    assert String.starts_with?(fields[:ts], "2026-")
+    # A literal year is a test that fails on New Year's Day, which is exactly what it did
+    # on 2027-01-01. What the writer promises is *now*, so assert that.
+    assert String.starts_with?(fields[:ts], Integer.to_string(Date.utc_today().year) <> "-")
     assert fields[:who] == "healer"
     assert fields[:status] == "confirmed"
     assert %DateTime{} = fields[:inserted_at]

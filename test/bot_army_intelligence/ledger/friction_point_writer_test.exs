@@ -52,7 +52,9 @@ defmodule BotArmyIntelligence.Ledger.FrictionPointWriterTest do
   test "build_fields applies defaults for missing ts/who/status" do
     fields = FrictionPointWriter.build_fields(%{"friction_class" => "other", "reason" => "r"})
 
-    assert String.starts_with?(fields[:ts], "2026-")
+    # A literal year is a test that fails on New Year's Day, which is exactly what it did
+    # on 2027-01-01. What the writer promises is *now*, so assert that.
+    assert String.starts_with?(fields[:ts], Integer.to_string(Date.utc_today().year) <> "-")
     assert fields[:date] == String.slice(fields[:ts], 0, 10)
     assert fields[:who] == "unattributed"
     assert fields[:status] == "confirmed"
