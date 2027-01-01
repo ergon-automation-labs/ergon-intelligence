@@ -232,35 +232,50 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     {:ok, state, {:continue, :connect}}
   end
 
+  @doc """
+  The subjects this consumer answers, handed to the connection so it re-subscribes them.
+
+  `Gnat.sub/4` is not durable: a reconnect gives the connection a new socket and an empty
+  subscription table, and the only thing that would re-subscribe this process is a
+  `{:nats, :connected}` status message it has to be free to receive. On 2027-01-01 it was
+  not free: one blackboard read was parked in `Gnat.Jetstream.Pager.receive_messages/2` (a
+  bare `receive` with no `after`), so the consumer never saw the status message, never
+  re-subscribed, and answered none of its doors for ninety minutes while the beam, the
+  registry and the health light were green.
+
+  `Connection.subscribe/1` records the subjects in the `:nats_resubscribe` registry the
+  Connection re-subscribes from on every connect, so the doors no longer depend on this
+  process being free at the moment the bus comes back. It also survives the Connection
+  process not existing yet: the registration stands and the next connect picks it up.
+  """
+  @spec declare_subjects([String.t() | map()]) :: [String.t()]
+  def declare_subjects(subjects \\ subjects()) do
+    # `subjects/0` is the door rows (subject, kind, description); a caller may also hand the
+    # bare strings. Both arrive here, and what leaves is always the subject names.
+    subjects = Enum.map(subjects, &subject_name/1)
+    Connection.subscribe(subjects)
+    subjects
+  end
+
+  defp subject_name(%{subject: subject}), do: to_string(subject)
+  defp subject_name(subject), do: to_string(subject)
+
   @impl true
   def handle_continue(:connect, state) do
     case GenServer.call(Connection, :get_connection, 5000) do
       {:ok, conn} ->
         Connection.subscribe_to_status()
-        Logger.info("Connected to NATS, subscribing to topics")
+        Logger.info("Connected to NATS, declaring door subjects")
 
-        subscriptions =
-          @all_subjects
-          |> Enum.map(& &1.subject)
-          |> Enum.map(fn subject ->
-            case Connection.safe_sub(conn, self(), subject) do
-              {:ok, sub} ->
-                Logger.info("Subscribed to #{subject}")
-                sub
-
-              {:error, reason} ->
-                Logger.error("Failed to subscribe to #{subject}: #{inspect(reason)}")
-                nil
-            end
-          end)
-          |> Enum.filter(&(not is_nil(&1)))
+        subjects = declare_subjects()
+        Logger.info("Declared #{length(subjects)} door subjects, durable across reconnects")
 
         # Register subjects for runtime discovery
         BotArmyLibraryRuntime.Registry.register("intelligence", @advertised_subjects, @version)
 
         Process.send_after(self(), :registry_heartbeat, @registry_heartbeat_ms)
 
-        {:noreply, %{state | subscriptions: subscriptions, conn: conn}}
+        {:noreply, %{state | subscriptions: subjects, conn: conn}}
 
       {:error, _reason} ->
         Logger.warning("NATS connection not ready, will retry")
@@ -369,6 +384,15 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     error -> {:error, Exception.message(error)}
   catch
     kind, reason -> {:error, {kind, reason}}
+  end
+
+  # Can the thing that answers doors answer? A door is only a door if this mailbox is
+  # free enough to take a `:sys`-free call, and on 2027-01-01 it was not: the process was
+  # parked inside a dependency's bare `receive`, so `processes: :ok` was true of a bot that
+  # answered nothing. `Health.Doors.check/0` asks this question on every health probe.
+  @impl true
+  def handle_call(:ping, _from, state) do
+    {:reply, {:ok, %{doors: length(@all_subjects), subjects: length(state.subscriptions)}}, state}
   end
 
   # Message routing
@@ -489,16 +513,18 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   end
 
   defp handle_counts(msg, state) do
-    body =
-      case Ledger.counts() do
-        {:ok, counts} ->
-          Reply.ok(%{"counts" => counts})
+    run_door(msg, state, fn ->
+      body =
+        case Ledger.counts() do
+          {:ok, counts} ->
+            Reply.ok(%{"counts" => counts})
 
-        {:error, reason} ->
-          Reply.error(describe_read_failure(:counts, reason), :ledger_read_failed)
-      end
+          {:error, reason} ->
+            Reply.error(describe_read_failure(:counts, reason), :ledger_read_failed)
+        end
 
-    answer(msg, body, state)
+      {body, []}
+    end)
   end
 
   # The harvest is an aggregate, not rows: it scans up to 5,000 rows per ledger and
@@ -511,19 +537,21 @@ defmodule BotArmyIntelligence.NATS.Consumer do
 
     opts = if is_nil(params["days"]), do: [], else: [days: params["days"]]
 
-    body =
-      case LedgerHarvest.payload(opts) do
-        {:ok, report} ->
-          Reply.ok(report)
+    run_door(msg, state, fn ->
+      body =
+        case LedgerHarvest.payload(opts) do
+          {:ok, report} ->
+            Reply.ok(report)
 
-        {:error, reason} ->
-          Reply.error(
-            "The ledgers could not be harvested: #{inspect(reason)}",
-            :ledger_read_failed
-          )
-      end
+          {:error, reason} ->
+            Reply.error(
+              "The ledgers could not be harvested: #{inspect(reason)}",
+              :ledger_read_failed
+            )
+        end
 
-    answer(msg, body, state)
+      {body, []}
+    end)
   end
 
   # The weekly series' raw material: which days each ledger was written on. The
@@ -543,22 +571,24 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     params = decode_params(msg.body)
     publish_read_receipt(state, msg.topic)
 
-    body =
-      case params["start"] do
-        start when is_binary(start) ->
-          case Ledger.dates(start) do
-            {:ok, dates} ->
-              Reply.ok(%{"dates" => dates})
+    run_door(msg, state, fn ->
+      body =
+        case params["start"] do
+          start when is_binary(start) ->
+            case Ledger.dates(start) do
+              {:ok, dates} ->
+                Reply.ok(%{"dates" => dates})
 
-            {:error, reason} ->
-              Reply.error(describe_read_failure(:dates, reason), :ledger_read_failed)
-          end
+              {:error, reason} ->
+                Reply.error(describe_read_failure(:dates, reason), :ledger_read_failed)
+            end
 
-        _ ->
-          refuse_missing("bridge.nexus.intelligence.ledger.dates", params)
-      end
+          _ ->
+            refuse_missing("bridge.nexus.intelligence.ledger.dates", params)
+        end
 
-    answer(msg, body, state)
+      {body, []}
+    end)
   end
 
   # One ledger, one reply envelope. The bridge relays this body verbatim, so
@@ -566,16 +596,18 @@ defmodule BotArmyIntelligence.NATS.Consumer do
   defp handle_ledger(msg, kind, state) do
     params = decode_params(msg.body)
 
-    body =
-      case Ledger.list(kind, params) do
-        {:ok, rows} ->
-          Reply.ok(%{Ledger.key(kind) => rows})
+    run_door(msg, state, fn ->
+      body =
+        case Ledger.list(kind, params) do
+          {:ok, rows} ->
+            Reply.ok(%{Ledger.key(kind) => rows})
 
-        {:error, reason} ->
-          Reply.error(describe_read_failure(kind, reason), :ledger_read_failed)
-      end
+          {:error, reason} ->
+            Reply.error(describe_read_failure(kind, reason), :ledger_read_failed)
+        end
 
-    answer(msg, body, state)
+      {body, []}
+    end)
   end
 
   # Every reader under `Ledger` fails as `{:read_failed, table, reason}` — one shape,
@@ -592,19 +624,21 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     params = decode_params(msg.body)
     publish_read_receipt(state, "bridge.nexus.intelligence.memory.recall")
 
-    body =
-      case Memory.recall(params, limit: Map.get(params, "limit")) do
-        {:ok, report} ->
-          Reply.ok(Map.put(report, "prompt_lines", Memory.prompt_lines(report)))
+    run_door(msg, state, fn ->
+      body =
+        case Memory.recall(params, limit: Map.get(params, "limit")) do
+          {:ok, report} ->
+            Reply.ok(Map.put(report, "prompt_lines", Memory.prompt_lines(report)))
 
-        {:error, reason} ->
-          Reply.error(
-            "Collective memory could not be read: #{inspect(reason)}",
-            :upstream_error
-          )
-      end
+          {:error, reason} ->
+            Reply.error(
+              "Collective memory could not be read: #{inspect(reason)}",
+              :upstream_error
+            )
+        end
 
-    answer(msg, body, state)
+      {body, []}
+    end)
   end
 
   # The wire shape for findings and requests, validated where it is defined. The door's
@@ -655,72 +689,80 @@ defmodule BotArmyIntelligence.NATS.Consumer do
     params = decode_params(msg.body)
     publish_read_receipt(state, "bridge.nexus.neural.stream.recent")
 
-    body =
-      case SessionSubscription.recent(
-             Map.get(params, "session_id"),
-             since: Map.get(params, "since"),
-             limit: Map.get(params, "limit")
-           ) do
-        {:ok, events} ->
-          Reply.ok(%{"events" => events, "count" => length(events)})
+    run_door(msg, state, fn ->
+      body =
+        case SessionSubscription.recent(
+               Map.get(params, "session_id"),
+               since: Map.get(params, "since"),
+               limit: Map.get(params, "limit")
+             ) do
+          {:ok, events} ->
+            Reply.ok(%{"events" => events, "count" => length(events)})
 
-        {:error, reason} ->
-          Reply.error("Stream read failed: #{inspect(reason)}", :upstream_error)
-      end
+          {:error, reason} ->
+            Reply.error("Stream read failed: #{inspect(reason)}", :upstream_error)
+        end
 
-    answer(msg, body, state)
+      {body, []}
+    end)
   end
 
   defp handle_subscribe(msg, state) do
     params = decode_params(msg.body)
 
-    body =
-      case SessionSubscription.subscribe(
-             Map.get(params, "subscriber"),
-             Map.get(params, "target")
-           ) do
-        {:ok, view} ->
-          Reply.ok(view)
+    run_door(msg, state, fn ->
+      body =
+        case SessionSubscription.subscribe(
+               Map.get(params, "subscriber"),
+               Map.get(params, "target")
+             ) do
+          {:ok, view} ->
+            Reply.ok(view)
 
-        {:error, reason} ->
-          Reply.error("Subscription refused: #{inspect(reason)}", :validation_error)
-      end
+          {:error, reason} ->
+            Reply.error("Subscription refused: #{inspect(reason)}", :validation_error)
+        end
 
-    answer(msg, body, state)
+      {body, []}
+    end)
   end
 
   defp handle_unsubscribe(msg, state) do
     params = decode_params(msg.body)
 
-    body =
-      case SessionSubscription.unsubscribe(
-             Map.get(params, "subscriber"),
-             Map.get(params, "target")
-           ) do
-        {:ok, view} ->
-          Reply.ok(view)
+    run_door(msg, state, fn ->
+      body =
+        case SessionSubscription.unsubscribe(
+               Map.get(params, "subscriber"),
+               Map.get(params, "target")
+             ) do
+          {:ok, view} ->
+            Reply.ok(view)
 
-        {:error, reason} ->
-          Reply.error("Unsubscribe refused: #{inspect(reason)}", :validation_error)
-      end
+          {:error, reason} ->
+            Reply.error("Unsubscribe refused: #{inspect(reason)}", :validation_error)
+        end
 
-    answer(msg, body, state)
+      {body, []}
+    end)
   end
 
   defp handle_subscriptions(msg, state) do
     params = decode_params(msg.body)
     publish_read_receipt(state, "bridge.nexus.neural.subscriptions")
 
-    body =
-      case SessionSubscription.subscriptions(Map.get(params, "subscriber")) do
-        {:ok, view} ->
-          Reply.ok(view)
+    run_door(msg, state, fn ->
+      body =
+        case SessionSubscription.subscriptions(Map.get(params, "subscriber")) do
+          {:ok, view} ->
+            Reply.ok(view)
 
-        {:error, reason} ->
-          Reply.error("Subscription read failed: #{inspect(reason)}", :upstream_error)
-      end
+          {:error, reason} ->
+            Reply.error("Subscription read failed: #{inspect(reason)}", :upstream_error)
+        end
 
-    answer(msg, body, state)
+      {body, []}
+    end)
   end
 
   # Decoding and envelope normalization live together: a caller that wraps params in

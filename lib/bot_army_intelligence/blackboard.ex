@@ -45,6 +45,11 @@ defmodule BotArmyIntelligence.Blackboard do
   @max_scope_bytes 64
   @stances ~w(support refute context)
   @timeout_ms 5_000
+
+  # How long a store read may page before it is abandoned. Under the consumer's 8 s door
+  # deadline on purpose: the door gets a real answer from this module first, and the
+  # watchdog is the backstop rather than the only bound.
+  @read_deadline_ms 6_000
   # `engineering` is a feed bucket: the RSS sieve posts software-craft essays there, with a URL
   # and no falsifier. `fleet` is the other trust class — a falsifiable claim about this running
   # system, carrying a falsified_if, a measurement, and evidence rows that can cite a commit.
@@ -994,14 +999,60 @@ defmodule BotArmyIntelligence.Blackboard do
     end
   end
 
-  # `Gnat.Jetstream.API.KV.contents/3` is not total. Its pager deletes an ephemeral
-  # consumer with a hard `:ok =` match, so a JetStream `404` (already reaped) or a
-  # timeout *after every message has been read* raises `MatchError` and throws the
-  # whole read away — and takes the caller's process down with it (measured
+  # `Gnat.Jetstream.API.KV.contents/3` is not total in *either* direction.
+  #
+  # It raises: its pager deletes an ephemeral consumer with a hard `:ok =` match, so a
+  # JetStream `404` (already reaped) or a timeout *after every message has been read*
+  # throws the whole read away — and takes the caller's process down with it (measured
   # 2026-12-09: six `BridgeConsumer` crashes from one sovereign subject, gnat 1.13.1
-  # `pager.ex:79`). A store that raises is reported as a store error here, once,
-  # because every caller of this function is a `with` that already handles one.
+  # `pager.ex:79`).
+  #
+  # And it can hang: `Gnat.Jetstream.Pager.receive_messages/2` is a bare `receive` with no
+  # `after` clause, waiting for a pull reply on an inbox. A reply that never arrives — the
+  # socket replaced mid-read, the ephemeral consumer reaped, the inbox subscription gone —
+  # leaves the *caller* waiting forever, and the caller is whatever process asked for the
+  # rows (measured 2027-01-01: `NATS.Consumer` parked there for ninety minutes with all
+  # ~40 of its doors silent, `:sys.get_state/2` unable to even inspect it, while the beam,
+  # the registry and every health light stayed green).
+  #
+  # So the read runs in a process we own and can walk away from, and the wait has a
+  # deadline. Three outcomes, one shape: rows, or one error tuple naming which failure it
+  # was. A store read is never allowed to cost the caller its own process.
   defp read_all(conn, opts) do
+    deadline = Keyword.get(opts, :read_deadline_ms, @read_deadline_ms)
+    caller = self()
+    tag = make_ref()
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        send(caller, {tag, :read, safe_contents(conn, opts)})
+      end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, reason} ->
+        {:error, {:raised, inspect(reason)}}
+
+      {^tag, :read, contents} ->
+        Process.demonitor(ref, [:flush])
+        contents
+    after
+      deadline ->
+        Process.demonitor(ref, [:flush])
+        Process.exit(pid, :kill)
+
+        Logger.error(
+          "[Blackboard] the store did not answer within #{deadline} ms " <>
+            "(gnat's pager has no timeout of its own); abandoned the read"
+        )
+
+        {:error, :timeout}
+    end
+  end
+
+  # The body of the read, in the process that may be abandoned. `contents/3` returns a
+  # map or an error tuple; both travel back as a message, so the exit path is reserved
+  # for a genuine crash.
+  defp safe_contents(conn, opts) do
     store(opts).contents(conn, bucket(opts), batch: 250)
   rescue
     exception ->

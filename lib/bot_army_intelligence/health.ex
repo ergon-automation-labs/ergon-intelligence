@@ -26,13 +26,20 @@ defmodule BotArmyIntelligence.Health do
   @doc "The name the responder answers to, and the one `verify-bot-nats` derives."
   def bot_name, do: "intelligence"
 
-  @doc "The responder's options. Public so a test can hold the name and watched set."
+  @doc """
+  The responder's options. Public so a test can hold the name and watched set.
+
+  `health_check` is the one check the runtime cannot make for us: it asks the process that
+  answers doors whether it can still answer one. `processes` only asks whether a pid is
+  alive, and this bot spent ninety minutes on 2027-01-01 being exactly that.
+  """
   def opts do
     [
       bot_name: bot_name(),
       version: @version,
       process_names: [Consumer, SessionSubscription],
-      repo: BotArmyIntelligence.Repo
+      repo: BotArmyIntelligence.Repo,
+      health_check: BotArmyIntelligence.Health.Doors
     ]
   end
 
